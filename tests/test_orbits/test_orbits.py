@@ -18,7 +18,10 @@ star = SingleStar(type=1, mass=25, Z=0.02, index=1)
 star.evolve()
 star_data = star.data
 
-from popkin.utils import create_popbin_parameter_space
+from popkin.population import StellarPopulationModel
+
+population = StellarPopulationModel()
+ini_parameter_space = population.create_binary_star_parameter_space()
 # index_list = [542, 550, 582, 606, 610, 670, 676, 707, 1518, 1564, 1577, 1713, 1722, 1750, 1772, 1774, 2571, 2577]
 # index_list =  [
 #     435, 1524, 2413, 3436, 3466, 4251, 4321, 4459, 4476, 5153, 5151, 5150,
@@ -32,7 +35,7 @@ for index in index_list:
     print(index)
     print('*' * 65)
 
-    m1, m2, period, ecc, weight = create_popbin_parameter_space()[index]
+    m1, m2, period, ecc, weight = ini_parameter_space[index]
 
     star1 = SingleStar(type=1, mass=m1, Z=0.02, index=index)
     star2 = SingleStar(type=1, mass=m2, Z=0.02, index=index)
@@ -40,7 +43,7 @@ for index in index_list:
     binary.evolve()
     binary_data = process_binary_star_data(binary, star1, star2)
 
-    galaxy = MilkyWay(metallicity_model='enrichment', Z=0.02)
+    galaxy = MilkyWay(metallicity_model='enrichment', Z=0.02, population=population)
     stars = galaxy.generate_star(tau=binary_data['time'] / 1000)
     binary_birth = stars[['origin', 'ini_x', 'ini_y', 'ini_z', 'ini_rho', 'ini_phi', 'ini_dist']]
     binary_data = merge_structured_data([binary_data, binary_birth])

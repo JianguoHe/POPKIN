@@ -1,9 +1,20 @@
 # controls_default.py - Default control parameters file
 
-# ------------------------------------------------------------------------------------------------------------------
+# User configuration files:
+#   inlist.py        : Shared runtime, metallicity, population, sampling, and physics settings
+#   inlist_sse.py    : Single-star evolution initial conditions and output settings
+#   inlist_bse.py    : Binary-star evolution initial conditions and output settings
+#   inlist_popsin.py : Single-star population sampling, targets, and output settings
+#   inlist_popbin.py : Binary population models, sampling, targets, and output settings
+#
+# Drivers load defaults, then inlist.py, then the selected program's inlist file.
+# For driver settings, later files override earlier values with the same name.
+# Parameter groups describe their purpose; follow each group's configuration-file hint.
+
+# ==================================================================================================================
 #                                              Program runtime configuration
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+# User config: inlist.py
 
 # Evolution program type:
 # - 'sse':     Single Star Evolution
@@ -16,12 +27,10 @@ program: str = 'sse'
 max_step: int = 20000
 
 # Maximum evolution time [unit: Myr]
-#
-# Note:
-#     Galactic age is 12 Gyr (12000 Myr). Systems exceeding this time will be excluded from:
-#         - Position generation
-#         - Number count calculation
-#         - Orbit integration
+# Applies to SSE, BSE, POPSIN, and POPBIN, including runs without an environment.
+# The default of 12000 Myr matches the adopted Milky Way age.
+# Environmental processing also depends on the selected environment's
+# formation history and supported age range.
 max_time: float = 12000.0
 
 # Maximum timestep for compact stars (WD/NS/BH), in Myr.
@@ -33,12 +42,173 @@ jit_enabled: bool = False
 # Number of parallel processes. Only used in population synthesis.
 parallel: int = 4
 
-# ------------------------------------------------------------------------------------------------------------------
-#                                             Orbit integration configuration
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+#                                                    Stellar metallicity
+# ==================================================================================================================
+# User config: inlist.py
 
-# Whether to enable orbital integration
+# Metallicity for single/binary star evolution and population synthesis with constant metallicity model
+Z: float = 0.02
+
+# Metallicity model for population synthesis:
+# - 'constant':    constant metallicity model (assuming uniform Galactic metallicity in both time and space)
+# - 'enrichment':  enrichment model (assuming Galactic metallicity evolves with time/space)
+metallicity_model: str = 'constant'
+
+# Metallicity range for population synthesis (enrichment model)
+Z_list: list = [
+    0.01, 0.02, 0.03,
+    0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009,
+    0.0002, 0.0003, 0.0004, 0.0005, 0.0006, 0.0007, 0.0008, 0.0009
+]
+
+# ==================================================================================================================
+#                                             Stellar population models
+# ==================================================================================================================
+
+# --------------------------------------------------
+# Common population settings
+# User config: inlist.py
+# --------------------------------------------------
+
+# Initial mass function:
+# - 'kroupa1993':
+# - 'kroupa2002':                 increased proportion of stars above 1 M_sun compared to kroupa1993
+# - 'weisz2015':                  Weisz et al. (2015) three-segment IMF for the Andromeda Galaxy (M31)
+imf_scheme: str = 'kroupa2002'
+
+# Binary fraction
+#
+# Can be:
+#     - str: predefined model name
+#         - 'haaften2013': Haaften et al. (2013) model  →  f_b = clip(0.5 + 0.25 * log10(M), 0, 1)
+#     - float: directly specify binary fraction in range 0-1
+binary_fraction: str | float = 'haaften2013'
+
+# --------------------------------------------------
+# Binary population settings
+# User config: inlist_popbin.py (model selections)
+# Distribution support and coefficients: controls_default.py
+# --------------------------------------------------
+
+# Initial binary mass-ratio distribution, q = M_secondary / M_primary:
+# - 'uniform': uniform in q; also uniform in secondary mass at fixed primary mass
+binary_mass_ratio_scheme: str = 'uniform'
+
+# Initial binary eccentricity distribution model:
+# - 'zero':                       zero distribution, assumes initial circular orbit, no eccentricity
+# - 'uniform':                    uniform distribution p(e)=1
+# - 'thermal':                    thermal distribution p(e)=2e
+binary_ecc_scheme: str = 'zero'
+
+# Initial binary orbit model:
+# - 'hurley2002':                 initial parameter space: primary mass + secondary mass + orbital semi-major axis
+# - 'sana2012':                   initial parameter space: primary mass + secondary mass + orbital period
+binary_orbit_scheme: str = 'sana2012'
+
+# Configuration source: controls_default.py (read directly by parameter-space builders).
+# These limits define the full orbital distributions used to normalize weights.
+# To select a sampling window, set log10_P_range or sep_range in inlist_popbin.py.
+
+# Sana2012 period distribution
+# Minimum log10(P / day)
+log10_P_min: float = 0.15
+
+# Maximum log10(P / day)
+log10_P_max: float = 5.5
+
+# Power-law index for orbital period distribution in log space
+log10_P_index: float = -0.55
+
+# Hurley2002 separation distribution
+# Minimum orbital semi-major axis [unit: R_sun]
+sep_min: float = 3.0
+
+# Maximum orbital semi-major axis [unit: R_sun]
+sep_max: float = 10000.0
+
+# ==================================================================================================================
+#                                               Population environment
+# ==================================================================================================================
+
+# --------------------------------------------------
+# Environment selection
+# User config: inlist.py
+# --------------------------------------------------
+
+# Environment used to interpret and weight the evolved stellar population:
+# - None:           evolve the population without an environment (available)
+# - 'milky_way':    Milky Way formation history and spatial distribution (available)
+# - 'cosmos':       evolution tracks for cosmological event-rate post-processing (available)
+# - 'm31':          M31 formation history and spatial distribution (planned)
+# - 'star_cluster': star-cluster population and event statistics (planned)
+# Both population-synthesis drivers support 'milky_way', 'cosmos', and None.
+# Planned selections raise NotImplementedError until their models are connected.
+# With None or 'cosmos', rate, num, origin, and initial-position columns are omitted.
+# Galactic orbit integration and GW SNR calculation are skipped in these modes.
+population_environment: str | None = 'milky_way'
+
+# --------------------------------------------------
+# Environment output columns
+# User config: inlist.py
+# --------------------------------------------------
+
+# Shared by POPSIN and POPBIN. The selected environment's columns are appended
+# to the base output columns. None adds no environment columns.
+# Set an environment's list to [] to omit its columns from the output.
+# Only the Milky Way environment currently provides these fields.
+population_environment_columns: dict[str, list[str]] = {
+    'milky_way': [
+        'rate', 'num',
+        'origin', 'ini_x', 'ini_y', 'ini_z', 'ini_rho', 'ini_phi', 'ini_dist',
+    ],
+    "cosmos": [],
+}
+
+# Milky Way environment output-column reference
+#
+# Column            Type       Unit                         Physical meaning
+# rate              float      yr^-1                        Birth rate represented by this grid point at the stellar formation time
+# num               float      --                           Expected number of systems represented by this row
+# origin            string     --                           Galactic birth component: 'thin_disk', 'thick_disk', or 'bulge'
+# ini_x             float      kpc                          Initial Galactocentric Cartesian x coordinate
+# ini_y             float      kpc                          Initial Galactocentric Cartesian y coordinate
+# ini_z             float      kpc                          Initial Galactocentric Cartesian z coordinate
+# ini_rho           float      kpc                          Initial Galactocentric cylindrical radius
+# ini_phi           float      rad                          Initial Galactocentric azimuth
+# ini_dist          float      kpc                          Initial distance from the Sun
+#
+# rate includes the grid-point weight and is calculated from the Galactic
+# star-formation history. num = rate * dt * 1e6, with dt in Myr and rate in yr^-1.
+# Initial positions use galpy's left-handed Galactocentric coordinate system;
+# the rotation direction aligns with Galactic rotation, and the Sun is at
+# (8.0, 0.0, 0.0208) kpc in this frame.
+
+# ==================================================================================================================
+#                                               Galactic configuration
+# ==================================================================================================================
+# User config: inlist.py
+
+# Adopted Milky Way age [unit: Gyr].
+# The current Milky Way model supports stellar ages from 0 to 12 Gyr.
+# Changing this value alone does not update the model's age limits.
+#
+# Note:
+#     Modification not recommended
+MILKY_WAY_AGE: float = 12.0
+
+# ==================================================================================================================
+#                                             Orbit integration configuration
+# ==================================================================================================================
+# User config: inlist.py
+
+# Whether to integrate Galactic orbits for POPSIN and POPBIN.
+# Requires population_environment='milky_way'; skipped with None or 'cosmos'.
+# When enabled, columns selected in info_orbit are appended automatically:
+# - POPSIN: unprefixed column names for the single star (for example, x or v_pec).
+# - POPBIN: unprefixed names for the binary (for example, x or v_pec), plus
+#   star1_ and star2_ prefixes for the components (for example, star1_x).
+# Coordinate definitions and available quantities are listed below.
 enable_orbital_integration: bool = False
 
 # Whether to include the Galactic Center supermassive black hole (Sgr A*); disabled by default
@@ -80,83 +250,45 @@ info_orbit: dict = {
     'ICRS': ['ra', 'dec', 'pm_ra', 'pm_dec'],
 }
 
-# ------------------------------------------------------------------------------------------------------------------
-#                                          Gravitational wave calculation configuration
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+#                                      Gravitational wave calculation configuration
+# ==================================================================================================================
+# User config: inlist.py
 
-# Whether to calculate signal-to-noise ratio for potential gravitational wave sources
+# Whether to calculate LISA signal-to-noise ratios for compact binaries in POPBIN.
+# Requires population_environment='milky_way'; skipped with None or 'cosmos'.
 calculate_gw_snr: bool = False
 
-# ------------------------------------------------------------------------------------------------------------------
-#                                                    Stellar metallicity
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
-
-# Metallicity for single/binary star evolution and population synthesis with constant metallicity model
-Z: float = 0.02
-
-# Metallicity model for population synthesis:
-# - 'constant':    constant metallicity model (assuming uniform Galactic metallicity in both time and space)
-# - 'enrichment':  enrichment model (assuming Galactic metallicity evolves with time/space)
-metallicity_model: str = 'constant'
-
-# Metallicity range for population synthesis (enrichment model)
-Z_list: list = [
-    0.01, 0.02, 0.03,
-    0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009,
-    0.0002, 0.0003, 0.0004, 0.0005, 0.0006, 0.0007, 0.0008, 0.0009
-]
-
-# ------------------------------------------------------------------------------------------------------------------
-#                                                 Star formation history
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
-
-# Initial mass function:
-# - 'kroupa1993':
-# - 'kroupa2002':                 increased proportion of stars above 1 M_sun compared to kroupa1993
-# - 'weisz2015':                  Weisz et al. (2015) three-segment IMF for the Andromeda Galaxy (M31)
-IMF_scheme: str = 'kroupa2002'
-
-# Binary fraction
+# Additional POPBIN output columns, appended automatically when enabled:
 #
-# Can be:
-#     - str: predefined model name
-#         - 'haaften2013': Haaften et al. (2013) model  →  f_b = 0.5 + 0.25 * log10(M)
-#     - float: directly specify binary fraction in range 0-1
-binary_fraction: str | float = 'haaften2013'
-
-# Galactic age [unit: Gyr]
+# Column            Type       Unit                         Physical meaning
+# gw_snr            float      --                           LISA SNR using the initial distance (ini_dist)
+# gw_snr_orbit      float      --                           LISA SNR using the orbit-integrated distance (dist)
 #
-# Note:
-#     Galaxy formation timescale, modification not recommended
-GALACTIC_AGE: float = 12.0
+# gw_snr_orbit is added only when enable_orbital_integration=True.
+# Include dist in info_orbit when using both orbit integration and GW SNR.
 
-# ------------------------------------------------------------------------------------------------------------------
-#                           Valid parameter ranges for singles/binaries (for weight calculation)
-# ------------------------------------------------------------------------------------------------------------------
-# NOTE: Not recommended to modify. If modification is necessary, please edit in this page only.
+# ==================================================================================================================
+#                                      Initial conditions for stellar evolution
+# ==================================================================================================================
 
-# Minimum logarithmic orbital period [unit: days]
-log10_P_min: float = 0.15
+# --------------------------------------------------
+# Common evolution settings
+# User config: inlist.py
+# --------------------------------------------------
 
-# Maximum logarithmic orbital period [unit: days]
-log10_P_max: float = 5.5
+# Initial stellar spin model:
+# - 'fitting': applies to single stars and both components of binaries
+#   (SSE, BSE, POPSIN, and POPBIN), using the Hurley et al. (2000) fitting formula.
+# - 'spin-orbit-resonance': applies to binaries only (BSE and POPBIN).
+#   Sets both initial stellar spin angular frequencies equal to the orbital
+#   angular frequency (synchronous rotation).
+ini_spin_scheme: str = 'fitting'
 
-# Power-law index for orbital period distribution in log space
-log10_P_index: float = -0.55
-
-# Minimum orbital semi-major axis [unit: R_sun]
-sep_min: float = 3.0
-
-# Maximum orbital semi-major axis [unit: R_sun]
-sep_max: float = 10000.0
-
-# ------------------------------------------------------------------------------------------------------------------
-#                                          Parameters for single star evolution
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist_sse.py
+# --------------------------------------------------
+# Single-star evolution
+# User config: inlist_sse.py
+# --------------------------------------------------
 
 # Initial stellar mass [unit: M_sun]
 mass: float = 1.0
@@ -167,10 +299,10 @@ star_type: int = 1
 # Random number seed
 index_sse: int = 10
 
-# ------------------------------------------------------------------------------------------------------------------
-#                                          Parameters for binary star evolution
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist_bse.py
+# --------------------------------------------------
+# Binary-star evolution
+# User config: inlist_bse.py
+# --------------------------------------------------
 
 # Initial mass of primary star [unit: M_sun]
 m1: float = 10.0
@@ -179,10 +311,10 @@ m1: float = 10.0
 m2: float = 5.0
 
 # Binary orbital period [unit: days]. If None, sep is used.
-period: float | None = 1000
+period: float | None = None
 
 # Binary orbital semi-major axis [unit: R_sun]. If None, period is used.
-sep: float | None = 1000
+sep: float | None = None
 
 # Binary eccentricity, range [0, 1)
 ecc: float = 0.0
@@ -196,10 +328,28 @@ type2: int = 1
 # Random number seed
 index_bse: int = 10
 
-# ------------------------------------------------------------------------------------------------------------------
-#                                         Parameters for single population synthesis
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist_popsin.py
+# ==================================================================================================================
+#                                Initial parameter-space sampling for population synthesis
+# ==================================================================================================================
+
+# --------------------------------------------------
+# Common sampling settings
+# User config: inlist.py
+# --------------------------------------------------
+
+# Initial parameter-space sampling method:
+# - 'grid':   fixed coordinate grid; includes both endpoints when n_grid > 1
+# - 'jitter': one uniformly random coordinate point inside each sampling cell
+parameter_space_sampling_method: str = 'grid'
+
+# Random seed for jitter sampling and random binary eccentricities.
+# Use a non-negative integer for reproducibility, or None for fresh random draws.
+parameter_space_random_seed: int | None = 1
+
+# --------------------------------------------------
+# Single-star population sampling
+# User config: inlist_popsin.py
+# --------------------------------------------------
 
 # Number of grid points for evolution (single stars)
 n_grid_popsin: int = 1000
@@ -207,12 +357,12 @@ n_grid_popsin: int = 1000
 # Stellar mass range [unit: M_sun], allowed range: [0.1, 100.0]
 m_range: tuple[float, float] = (0.1, 100.0)
 
-# ------------------------------------------------------------------------------------------------------------------
-#                                         Parameters for binary population synthesis
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist_popbin.py
+# --------------------------------------------------
+# Binary-star population sampling
+# User config: inlist_popbin.py
+# --------------------------------------------------
 
-# Number of grid points for evolution (binaries)
+# Number of primary-mass and orbital grid points; maximum companion-grid size.
 n_grid_popbin: int = 50
 
 # Mass range of primary star [unit: M_sun], allowed range: [0.1, 100.0]
@@ -227,26 +377,10 @@ log10_P_range: tuple[float, float] = (0.15, 5.5)
 # Orbital semi-major axis range [unit: R_sun]
 sep_range: tuple[float, float] = (3.0, 10000.0)
 
-# Initial orbit model:
-# - 'hurley2002':                 initial parameter space: primary mass + secondary mass + orbital semi-major axis
-# - 'sana2012':                   initial parameter space: primary mass + secondary mass + orbital period
-ini_orbit_scheme: str = 'sana2012'
-
-# Initial eccentricity distribution model:
-# - 'zero':                       zero distribution, assumes initial circular orbit, no eccentricity
-# - 'uniform':                    uniform distribution p(e)=1
-# - 'thermal':                    thermal distribution p(e)=2e
-ini_ecc_scheme: str = 'zero'
-
-# Initial spin model:
-# - 'fitting':                    initial stellar spin follows the fitting formula from Hurley2000
-# - 'spin-orbit-resonance':       assumes initial spin-orbit resonance
-ini_spin_scheme: str = 'fitting'
-
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                             Evolution output configuration
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist_sse.py / inlist_bse.py / inlist_popsin.py / inlist_popbin.py
+# ==================================================================================================================
+# User config: inlist_sse.py / inlist_bse.py / inlist_popsin.py / inlist_popbin.py
 
 # SSE program output columns
 sse_output_columns: list = [
@@ -364,57 +498,42 @@ bse_output_columns: list = [
 #   companion to the exploding star and +z follows the orbital angular momentum.
 
 
-# POPSIN program output columns
+# POPSIN base output columns, independent of the population environment
 popsin_output_columns: list = [
     'index', 'time', 'type', 'mass', 'M_core', 'R', 'L',
-    'event', 'weight', 'rate', 'dt', 'num', 'Z', 'v_kick_x', 'v_kick_y', 'v_kick_z',
-    'origin', 'ini_x', 'ini_y', 'ini_z', 'ini_rho', 'ini_phi', 'ini_dist',
+    'event', 'weight', 'dt', 'Z', 'v_kick_x', 'v_kick_y', 'v_kick_z',
     'R_core', 'L_core', 'M_conv_env', 'R_conv_env', 'spin', 'Teff',
     'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'
 ]
 
 # POPSIN output-column reference
 #
-# POPSIN output includes the SSE evolution columns plus population-synthesis
-# metadata. For time, type, mass, M_core, R, L, event, v_kick_*, R_core,
+# POPSIN base output includes the SSE evolution columns plus population metadata.
+# Environment columns are selected separately in population_environment_columns.
+# For time, type, mass, M_core, R, L, event, v_kick_*, R_core,
 # L_core, M_conv_env, R_conv_env, spin, Teff, mdot*, jspin, and jdot*, see the
 # SSE output-column reference above.
 #
 # Column            Type       Unit                         Physical meaning
 # index             int        --                           Index of the initial-mass grid point; also used as the random seed
 # weight            float      --                           Dimensionless population weight of the initial-mass grid point
-# rate              float      yr^-1                        Birth rate represented by this grid point at the stellar formation time
 # dt                float      Myr                          Duration represented by this evolutionary-output row; zero for the final row
-# num               float      --                           Expected number of systems represented by this row
 # Z                 float      --                           Initial metallicity used for the stellar-evolution track
-# origin            string     --                           Galactic birth component: 'thin_disk', 'thick_disk', or 'bulge'
-# ini_x             float      kpc                          Initial Galactocentric Cartesian x coordinate
-# ini_y             float      kpc                          Initial Galactocentric Cartesian y coordinate
-# ini_z             float      kpc                          Initial Galactocentric Cartesian z coordinate
-# ini_rho           float      kpc                          Initial Galactocentric cylindrical radius
-# ini_phi           float      rad                          Initial Galactocentric azimuth
-# ini_dist          float      kpc                          Initial distance from the Sun
 #
-# Notes:
-#   rate includes the grid-point weight and is calculated from the Galactic
-#   star-formation history. num is evaluated as rate * dt * 1e6 because dt is
-#   stored in Myr while rate is in yr^-1.
-#   Initial positions use galpy's left-handed Galactocentric coordinate system;
-#   the rotation direction aligns with Galactic rotation, and the Sun is at
-#   (8.0, 0.0, 0.0208) kpc in this frame.
+# Optional columns:
+#   See Orbit integration configuration above for additional orbit output columns.
 
 
-# POPBIN program output columns
+# POPBIN base output columns, independent of the population environment
 # - binary:             binary-related parameters
 # - star1/star2:        single star-related parameters. Naming convention in output files: star1_R, star2_mdot, etc.
 popbin_output_columns: dict[str, list[str]] = {
     'binary': [
         'index', 'time', 'ecc', 'period', 'sep', 'type1', 'type2', 'm1', 'm2', 'mc1', 'mc2',
-        'R1_div_RL1', 'R2_div_RL2', 'event', 'bound', 'state', 'weight', 'rate', 'dt', 'num', 'Z',
+        'R1_div_RL1', 'R2_div_RL2', 'event', 'bound', 'state', 'weight', 'dt', 'Z',
         'v_offset_x', 'v_offset_y', 'v_offset_z',
         'v1_offset_x', 'v1_offset_y', 'v1_offset_z', 'v2_offset_x', 'v2_offset_y', 'v2_offset_z',
         'v1_kick_x', 'v1_kick_y', 'v1_kick_z', 'v2_kick_x', 'v2_kick_y', 'v2_kick_z',
-        'origin', 'ini_x', 'ini_y', 'ini_z', 'ini_rho', 'ini_phi', 'ini_dist',
         'jorb', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_gr',
         'edot', 'edot_wind', 'edot_tide', 'edot_gr',
     ],
@@ -432,11 +551,12 @@ popbin_output_columns: dict[str, list[str]] = {
 
 # POPBIN output-column reference
 #
-# POPBIN output combines binary-evolution quantities, population-synthesis
+# POPBIN base output combines binary-evolution quantities, population-synthesis
 # metadata, and selected properties of each component. The unprefixed
 # binary-evolution columns (time through edot_gr) follow the BSE output-column
-# reference above. The population-synthesis columns (index, weight, rate, dt,
-# num, Z, origin, and ini_*) follow the POPSIN output-column reference above.
+# reference above. The population metadata columns (index, weight, dt, Z)
+# follow the POPSIN output-column reference above. Environment columns are
+# selected separately in population_environment_columns.
 #
 # Column/group                  Type       Unit                         Physical meaning
 # star1_<SSE column>            varies     see SSE reference            Selected current properties of star 1 (the primary)
@@ -450,20 +570,13 @@ popbin_output_columns: dict[str, list[str]] = {
 # corresponding SSE columns.
 #
 # Optional columns:
-#   When enable_orbital_integration is True, POPBIN adds every requested
-#   info_orbit quantity for the binary and for each component. The binary uses
-#   the unprefixed name (for example, x or v_pec), while component quantities
-#   use star1_ and star2_ prefixes (for example, star1_x and star2_v_pec).
-#   See the Orbit output object attributes reference above for their meanings.
-#
-#   When calculate_gw_snr is True, POPBIN adds:
-#   gw_snr          float      --                           LISA SNR using the initial distance (ini_dist)
-#   gw_snr_orbit    float      --                           LISA SNR using the orbit-integrated distance (dist); present only when orbital integration is enabled
+#   See Orbit integration configuration and Gravitational wave calculation
+#   configuration above for additional orbit and LISA SNR output columns.
 #
 # Notes:
 #   The binary columns type1/type2, m1/m2, and mc1/mc2 are the types, masses,
 #   and core masses of stars 1 and 2, respectively. They are not duplicated as
-#   prefixed SSE columns. As in POPSIN, num is evaluated as rate * dt * 1e6.
+#   prefixed SSE columns.
 #   With simplify_output enabled, the catalogue retains the initial row, rows
 #   where either component changes type, and rows containing a binary event.
 
@@ -483,10 +596,10 @@ output_format: str = 'parquet'
 # Number of significant digits in output (CSV only)
 output_precision: int = 6
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                        Target objects for single population synthesis
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist_popsin.py
+# ==================================================================================================================
+# User config: inlist_popsin.py
 
 # Single population synthesis target object list
 #
@@ -528,10 +641,10 @@ target_popsin: list = [
     },
 ]
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                          Target objects for binary population synthesis
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist_popbin.py
+# ==================================================================================================================
+# User config: inlist_popbin.py
 
 # Binary population synthesis target object list
 #
@@ -591,10 +704,10 @@ target_popbin: list = [
     },
 ]
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                                   Supernovae
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+# User config: inlist.py
 
 # Core-collapse supernova remnant prescription:
 # - 'fryer2012_rapid':              rapid model, Fryer et al. 2012 (doi:10.1088/0004-637X/749/1/91)
@@ -662,10 +775,10 @@ ecsn_kick_maxwellian_sigma: float = 30.0
 # Maxwellian natal-kick sigma for neutron stars/black holes formed via AIC [unit: km/s].
 aic_kick_maxwellian_sigma: float = 30.0
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                                     Wind parameters
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+# User config: inlist.py
 
 # Wind mass loss model:
 # - 'hurley2000':
@@ -673,9 +786,10 @@ aic_kick_maxwellian_sigma: float = 30.0
 # - 'merritt2026':
 wind_model: str = 'merritt2026'
 
-# --------------------------------
+# --------------------------------------------------
 # Wind loss related constants
-# --------------------------------
+# User config: inlist.py
+# --------------------------------------------------
 
 # Reimers mass-loss coefficient
 reimers_eta: float = 0.5
@@ -689,9 +803,10 @@ f_WR_hamann: float = 1.0
 # LBV mass-loss scaling factor for the Belczynski et al. (2010) prescription
 f_LBV_belczynski: float = 1.5
 
-# --------------------------------
+# --------------------------------------------------
 # Wind accretion related constants
-# --------------------------------
+# User config: inlist.py
+# --------------------------------------------------
 
 # Bondi-Hoyle wind accretion factor (3/2)
 wind_bhl_factor: float = 1.5
@@ -702,10 +817,10 @@ wind_velocity_scale: float = 0.125
 # Transfer efficiency of specific angular momentum in wind accretion
 wind_angular_momentum_efficiency: float = 1.0
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                                    Magnetic braking
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+# User config: inlist.py
 
 # Magnetic-braking prescription
 # - 'rappaport1983':
@@ -716,10 +831,10 @@ magnetic_braking_prescription: str = 'hurley2002'
 # Radius exponent in the Rappaport-style magnetic-braking law
 magnetic_braking_radius_exponent: float = 4.0
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                                Mass transfer parameters
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+# User config: inlist.py
 
 # Mass accretion model:
 # - 'rotation dependent':             rotation-dependent model, Shao & Li 2014 (doi:10.1088/0004-637X/796/1/37)
@@ -742,10 +857,10 @@ wd_nova_retention_fraction: float = 0.001
 # Multiplicative factor applied to the Eddington accretion limit during mass transfer
 mass_transfer_eddington_factor: float = 1.0
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                              Common envelope parameters
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+# User config: inlist.py
 
 # Common envelope ejection efficiency
 ce_alpha: float = 1.0
@@ -773,10 +888,10 @@ ce_internal_energy_fraction: float = 1.0
 # Whether HG stars can survive common envelope evolution
 ce_allow_hg_survival: bool = True
 
-# ------------------------------------------------------------------------------------------------------------------
+# ==================================================================================================================
 #                                                    Compact objects
-# ------------------------------------------------------------------------------------------------------------------
-# User configuration file: inlist.py
+# ==================================================================================================================
+# User config: inlist.py
 
 # Chandrasekhar limit for white dwarfs [unit: M_sun]
 M_ch: float = 1.44

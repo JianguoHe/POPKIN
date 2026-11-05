@@ -1,7 +1,7 @@
 import numpy as np
 from scipy.stats import gamma
 from typing import Literal, Any
-from popkin.utils import average_stellar_mass
+from popkin.population import StellarPopulationModel
 import json
 from popkin.galaxies.MW.component import ThinDisk, ThickDisk, Bulge
 from popkin.galaxies.MW.ISM import MolecularClouds, ColdHI, WarmHI, WarmHII, HotHII
@@ -20,8 +20,7 @@ class MilkyWay:
         metallicity_model: Metallicity model type.
         Z: Metallicity value.
         Z_grid: Metallicity grid (20 x 12).
-        IMF_scheme: IMF model
-        binary_fraction: Binary fraction
+        population: Stellar population model used for system mass normalization.
         bulge: Bulge component.
         thin_disk: Thin-disk component.
         thick_disk: Thick-disk component.
@@ -36,8 +35,8 @@ class MilkyWay:
             self,
             metallicity_model: Literal['constant', 'enrichment'] = 'constant',
             Z: float = 0.02,
-            IMF_scheme: str = 'kroupa2002',
-            binary_fraction: float | str = 'haaften2013',
+            *,
+            population: StellarPopulationModel | None = None,
     ):
         """Initialize the Milky Way model.
 
@@ -46,8 +45,8 @@ class MilkyWay:
                 - 'constant': use a fixed metallicity.
                 - 'enrichment': use the predefined metallicity grid varying with time and radius.
             Z: Metallicity value used to select stellar birth regions.
-            IMF_scheme: IMF model name. Must be one of: 'kroupa2002', 'kroupa1993', or 'weisz2015'
-            binary_fraction: Binary fraction. Can be a float in [0, 1] or 'haaften2013'
+            population: Optional population model shared with the parameter-space
+                builder. None creates a default StellarPopulationModel.
 
         Raises:
             ValueError: If parameters are outside supported ranges.
@@ -74,8 +73,11 @@ class MilkyWay:
         # Store parameters.
         self.metallicity_model = metallicity_model
         self.Z = Z
-        self.IMF_scheme = IMF_scheme
-        self.binary_fraction = binary_fraction
+        if population is None:
+            population = StellarPopulationModel()
+        elif not isinstance(population, StellarPopulationModel):
+            raise TypeError("population must be a StellarPopulationModel object")
+        self.population = population
 
         # Initialize structural components.
         self.bulge = Bulge()
@@ -92,8 +94,8 @@ class MilkyWay:
         # Initialize metallicity grid.
         self.Z_grid = self._init_metallicity_grid()
 
-        # Average stellar mass at birth.
-        self.average_stellar_mass = average_stellar_mass(self.IMF_scheme, self.binary_fraction)
+        # Mean system mass over the population's full IMF range.
+        self.average_system_mass = self.population.average_system_mass()
 
         # Component lists for batch operations.
         self.components = [self.bulge, self.thin_disk, self.thick_disk]
@@ -518,7 +520,7 @@ class MilkyWay:
 
         where:
             - SFR_local: local star formation rate [M_sun/yr]
-            - <M>: average stellar mass [M_sun]
+            - <M>: average system mass over the full IMF range [M_sun]
             - weight: system weight for single or binary populations
 
         Args:
@@ -535,8 +537,8 @@ class MilkyWay:
                 self.radial_cdf(R=R_max, tau=tau) - self.radial_cdf(R=R_min, tau=tau)
         )
 
-        # Convert to stellar number birth rate [unit: 1/yr].
-        num_rate = sfr_local / self.average_stellar_mass
+        # Convert to system number birth rate [unit: 1/yr].
+        num_rate = sfr_local / self.average_system_mass
 
         # Apply system weight.
         rate = num_rate * weight
@@ -567,7 +569,7 @@ class MilkyWay:
         """
         info_dict = {
             'total_stellar_mass': f"{self.mass:.2e} M_sun",
-            'average_stellar_mass (at birth)': f"{self.average_stellar_mass:.2e} M_sun",
+            'average_system_mass (at birth)': f"{self.average_system_mass:.2e} M_sun",
             'components': [comp.info for comp in self.components],
             'ism_phases': [phase.info for phase in self.ism_phases],
             'model': 'MilkyWay Galaxy Model v1.0'

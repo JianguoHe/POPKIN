@@ -263,10 +263,12 @@ def lambda_XL2010(
             lambda_b = 1 / lambda_polynomial_fitting(m_env, coefficients_b)
             lambda_g = 1 / lambda_polynomial_fitting(m_env, coefficients_g)
         elif stage == 3 and mass0 in {3, 4, 5}:
-            lambda_b = 10 ** lambda_polynomial_fitting(R, coefficients_b)
+            log_lambda_b = lambda_polynomial_fitting(R, coefficients_b)
+            lambda_b = 10.0 ** min(log_lambda_b, 3.0)
     elif Z == 0.001:
         if stage == 3 and mass0 in {3, 4}:
-            lambda_b = 10 ** lambda_polynomial_fitting(R, coefficients_b)
+            log_lambda_b = lambda_polynomial_fitting(R, coefficients_b)
+            lambda_b = 10.0 ** min(log_lambda_b, 3.0)
 
     # Apply lower bound to prevent unphysical negative values from polynomial extrapolation
     lambda_b = max(0.05, lambda_b)

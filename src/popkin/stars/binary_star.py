@@ -1589,12 +1589,12 @@ class BinaryStar:
     # Set the orbital separation and period. The internal period unit is year.
     # 计算轨道参数 (unit: year)
     def _set_orbital_parameter(self, sep, period):
-        if sep > 0:
-            self.sep = sep
-            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5
-        elif period > 0:
+        if period > 0:
             self.period = period / day_per_year
             self.sep = period_to_sep * (self.totalmass * self.period ** 2) ** (1 / 3)
+        elif sep > 0:
+            self.sep = sep
+            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5        
         else:
             raise ValueError("At least one of 'period' and 'separation' must be provided.")
 

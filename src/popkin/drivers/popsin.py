@@ -11,7 +11,9 @@ from popkin.config.controls_default import (
     target_popsin, popsin_output_columns, simplify_output,
     output_format, output_precision,
     enable_orbital_integration, include_GC_SMBH, info_orbit,
-    jit_enabled, m_range, n_grid_popsin, IMF_scheme, binary_fraction,
+    jit_enabled, m_range, n_grid_popsin, imf_scheme, binary_fraction,
+    parameter_space_sampling_method, parameter_space_random_seed,
+    population_environment, population_environment_columns,
 )
 from popkin.config.logger import get_logger, timer
 from popkin.config.output_manager import OutputManager
@@ -19,11 +21,12 @@ from popkin.config.paths import paths
 from popkin.config.user_config import apply_user_config, log_loaded_configs
 from popkin.galaxies import MilkyWay
 from popkin.kinematics.orbit import OrbitIntegrator
+from popkin.population import StellarPopulationModel
 from popkin.stars.single_star import SingleStar
 from popkin.utils import (
     process_single_star_data,
     merge_structured_data, select_structured_data,
-    create_popsin_parameter_space, search_popsin_source, get_metallicity_str,
+    search_popsin_source, get_metallicity_str,
 )
 
 logger = get_logger(__name__)
@@ -32,14 +35,20 @@ loaded_configs = apply_user_config(globals(), "inlist", "inlist_popsin")
 log_loaded_configs(logger, loaded_configs)
 
 
-_WORKER_GALAXY: MilkyWay | None = None
+_WORKER_POP_ENVIRONMENT: MilkyWay | None = None
+_WORKER_POPULATION: StellarPopulationModel | None = None
+_WORKER_Z: float | None = None
 _WORKER_OUTPUT_QUEUES: dict[str, list] | None = None
 
 
-def init_popsin_worker(galaxy, output_queues):
-    global _WORKER_GALAXY, _WORKER_OUTPUT_QUEUES
+def init_popsin_worker(population, environment, metallicity, output_queues):
+    """Store the population, optional environment, and track metallicity."""
+    global _WORKER_POP_ENVIRONMENT, _WORKER_POPULATION, _WORKER_Z
+    global _WORKER_OUTPUT_QUEUES
 
-    _WORKER_GALAXY = galaxy
+    _WORKER_POP_ENVIRONMENT = environment
+    _WORKER_POPULATION = population
+    _WORKER_Z = float(metallicity)
     _WORKER_OUTPUT_QUEUES = output_queues
 
 
@@ -79,15 +88,18 @@ def clean_old_outputs(filenames):
 
 
 def popsin_main(args) -> None:
-    galaxy = _WORKER_GALAXY
+    environment = _WORKER_POP_ENVIRONMENT
+    population = _WORKER_POPULATION
+    metallicity = _WORKER_Z
 
-    if galaxy is None:
+    if (population is None or metallicity is None
+            or _WORKER_OUTPUT_QUEUES is None):
         raise RuntimeError("popsin worker has not been initialized")
 
     index, row = args
     mass, weight = row
 
-    star = SingleStar(type=1, mass=mass, Z=galaxy.Z, index=index)
+    star = SingleStar(type=1, mass=mass, Z=metallicity, index=index)
 
     try:
         star.evolve()
@@ -107,44 +119,55 @@ def popsin_main(args) -> None:
     for target in target_popsin:
         condition = search_popsin_source(star_data, target)
         if np.any(condition):
-            files.append(f"{target['filename']}_{get_metallicity_str(galaxy.Z)}")
+            files.append(f"{target['filename']}_{get_metallicity_str(metallicity)}")
             conditions.append(condition)
 
     if not files:
         return
 
-    try:
-        stars = galaxy.generate_star(tau=star_data["time"] / 1000, weight=weight)
-    except Exception as e:
-        logger.error(
-            f"Failed to generate stellar samples from galaxy model: {type(e).__name__}: {e} | "
-            f"Initial params: index={index}, mass={mass:.2f}",
-            extra={"console": True},
-        )
-        return
-
-    star_birth = stars[["origin", "ini_x", "ini_y", "ini_z", "ini_rho", "ini_phi", "ini_dist", "rate"]]
-
     dt = np.zeros(len(star_data))
     dt[:-1] = np.diff(star_data["time"])
 
-    star_extra = np.zeros(len(star_data), dtype=[
+    extra_dtype = [
         ("index", "i8"),
         ("Z", "f8"),
         ("weight", "f8"),
         ("dt", "f8"),
-        ("num", "f8"),
-    ])
+    ]
+    if isinstance(environment, MilkyWay):
+        extra_dtype.append(("num", "f8"))
+    star_extra = np.zeros(len(star_data), dtype=extra_dtype)
     star_extra["index"] = index
-    star_extra["Z"] = galaxy.Z
+    star_extra["Z"] = metallicity
     star_extra["weight"] = weight
     star_extra["dt"] = dt
-    star_extra["num"] = dt * star_birth["rate"] * 1e6
 
-    star_data = merge_structured_data([star_data, star_birth, star_extra])
+    data_parts = [star_data, star_extra]
     cols_output = list(popsin_output_columns)
 
-    if enable_orbital_integration:
+    if isinstance(environment, MilkyWay):
+        try:
+            stars = environment.generate_star(
+                tau=star_data["time"] / 1000, weight=weight,
+            )
+        except Exception as e:
+            logger.error(
+                f"Failed to generate stellar samples from population environment: {type(e).__name__}: {e} | "
+                f"Initial params: index={index}, mass={mass:.2f}",
+                extra={"console": True},
+            )
+            return
+
+        star_birth = stars[[
+            "origin", "ini_x", "ini_y", "ini_z", "ini_rho", "ini_phi", "ini_dist", "rate",
+        ]]
+        star_extra["num"] = dt * star_birth["rate"] * 1e6
+        data_parts.insert(1, star_birth)
+        cols_output.extend(population_environment_columns.get(population_environment, []))
+
+    star_data = merge_structured_data(data_parts)
+
+    if isinstance(environment, MilkyWay) and enable_orbital_integration:
         orbit = OrbitIntegrator(
             data=star_data,
             obj_type="single",
@@ -182,6 +205,14 @@ def popsin_main(args) -> None:
 
 @timer("Single Population Synthesis")
 def popsin() -> None:
+    if population_environment in ("m31", "star_cluster"):
+        raise NotImplementedError(
+            f"Population environment {population_environment!r} is not implemented. "
+            "Currently supported: 'milky_way', 'cosmos', or None."
+        )
+    if population_environment not in ("milky_way", "cosmos", None):
+        raise ValueError("population_environment must be 'milky_way', 'cosmos', or None")
+
     if metallicity_model not in ("constant", "enrichment"):
         raise ValueError(
             f"Unsupported metallicity model: '{metallicity_model}'. "
@@ -194,11 +225,16 @@ def popsin() -> None:
             "Documentation reference: /src/popkin/config/controls_default.py"
         )
 
-    ini_parameter_space = create_popsin_parameter_space(
-        m_range=m_range,
-        n_grid_popsin=n_grid_popsin,
-        IMF_scheme=IMF_scheme,
+    population = StellarPopulationModel(
+        imf=imf_scheme,
         binary_fraction=binary_fraction,
+    )
+
+    ini_parameter_space = population.create_single_star_parameter_space(
+        mass_range=m_range,
+        n_grid=n_grid_popsin,
+        sampling_method=parameter_space_sampling_method,
+        random_seed=parameter_space_random_seed,
     )
 
     tasks = list(enumerate(ini_parameter_space))
@@ -214,16 +250,30 @@ def popsin() -> None:
     model_name = "Constant metallicity" if metallicity_model == "constant" else "Enrichment metallicity"
     logger.info(f"Using {model_name} model, Z values: {z_values}", extra={"console": True})
 
+    if population_environment is None:
+        logger.info(
+            "No population environment: birth rates, counts, positions, "
+            "and Galactic orbit integration are skipped.",
+            extra={"console": True},
+        )
+    elif population_environment == "cosmos":
+        logger.info(
+            "Cosmological mode: evolution tracks are saved for rate post-processing; "
+            "Galactic birth rates, counts, positions, and orbit integration are skipped.",
+            extra={"console": True},
+        )
+
     for z in z_values:
         logger.info(f"Starting evolution for Z={z}", extra={"console": True})
 
-        galaxy = MilkyWay(
-            metallicity_model=metallicity_model,
-            Z=z,
-            IMF_scheme=IMF_scheme,
-            binary_fraction=binary_fraction,
-        )
-        logger.info("Galaxy model created successfully", extra={"console": True})
+        environment = None
+        if population_environment == "milky_way":
+            environment = MilkyWay(
+                metallicity_model=metallicity_model,
+                Z=z,
+                population=population,
+            )
+            logger.info("Milky Way environment created successfully", extra={"console": True})
 
         filenames = [
             f"{target['filename']}_{get_metallicity_str(z)}"
@@ -248,7 +298,7 @@ def popsin() -> None:
         with mp.Pool(
             processes=worker_parallel,
             initializer=init_popsin_worker,
-            initargs=(galaxy, queues),
+            initargs=(population, environment, z, queues),
         ) as pool:
             for _ in tqdm.tqdm(
                 pool.imap_unordered(popsin_main, tasks, chunksize=10),

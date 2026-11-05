@@ -3,9 +3,9 @@
 # For detailed descriptions and defaults, see src/popkin/config/controls_default.py.
 
 
-# ============================================================================================================
-#                                              Popsin Parameters
-# ============================================================================================================
+# ==================================================================================================================
+#                        Initial parameter-space sampling for single-star population synthesis
+# ==================================================================================================================
 
 # Number of single-star mass grid points.
 n_grid_popsin = 1000
@@ -14,9 +14,9 @@ n_grid_popsin = 1000
 m_range = (0.1, 100.0)
 
 
-# ============================================================================================================
-#                                              Popsin Targets
-# ============================================================================================================
+# ==================================================================================================================
+#                                  Target objects for single-star population synthesis
+# ==================================================================================================================
 
 # Target source list.
 target_popsin = [
@@ -34,16 +34,17 @@ target_popsin = [
 #   Massless remnant: massless
 
 
-# =============================================================================================================
-#                                               Popsin Output
-# =============================================================================================================
+# ==================================================================================================================
+#                                Evolution output for single-star population synthesis
+# ==================================================================================================================
 
 # popsin_data_dir = '~/'
 
+# Base columns independent of the population environment.
+# Environment columns are configured through population_environment_columns in inlist.py.
 popsin_output_columns = [
     'index', 'time', 'type', 'mass', 'M_core', 'R', 'L',
-    'event', 'weight', 'rate', 'dt', 'num', 'Z', 'v_kick_x', 'v_kick_y', 'v_kick_z',
-    'origin', 'ini_x', 'ini_y', 'ini_z', 'ini_rho', 'ini_phi', 'ini_dist',
+    'event', 'weight', 'dt', 'Z', 'v_kick_x', 'v_kick_y', 'v_kick_z',
 ]
 
 # Whether to simplify output.

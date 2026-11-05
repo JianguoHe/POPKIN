@@ -1295,9 +1295,11 @@ class SingleStar:
         if self.Z > 0.02:
             self.lambda_bind = lambda_z002
         elif 0.001 < self.Z <= 0.02:
-            self.lambda_bind = lambda_z002 + (0.02 - self.Z) / (0.02 - 0.001) * (lambda_z0001 - lambda_z002)
+            w = (self.Z - 0.001) / (0.02 - 0.001)
+            self.lambda_bind = (1.0 - w) * lambda_z0001 + w * lambda_z002
         elif 0.0001 <= self.Z <= 0.001:
-            self.lambda_bind = lambda_z0001 + (0.001 - self.Z) / (0.001 - 0.0001) * (lambda_z00001 - lambda_z0001)
+            w = (self.Z - 0.0001) / (0.001 - 0.0001)
+            self.lambda_bind = (1.0 - w) * lambda_z00001 + w * lambda_z0001
         else:
             raise ValueError(
                 "Unsupported metallicity for WJL2016 lambda tables. Expected Z >= 0.0001; Z > 0.02 is clamped to 0.02."
@@ -1339,7 +1341,7 @@ class SingleStar:
             self.lambda_bind = lambda_0001
         else:
             w = (self.Z - 0.001) / (0.02 - 0.001)
-            self.lambda_bind = lambda_0001 + w * (lambda_002 - lambda_0001)
+            self.lambda_bind = (1.0 - w) * lambda_0001 + w * lambda_002
 
     # ------------------------------------------------------------------------------------------------------------------
     #                     Derive characteristic timescales, luminosities, and giant-branch parameters

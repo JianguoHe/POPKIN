@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         add_microlensing_observables,
         estimate_bh_lens_fraction_by_timescale,
     )
+    from popkin.observables.photometry import BlackbodyPhotometry, PhotometryResult
     from popkin.observables.survey_selection import (
         flux_limited_mask,
         flux_to_luminosity,
@@ -55,10 +56,18 @@ __all__ = [
     "select_event_rows",
     "classify_compact_merger",
     "select_compact_merger_candidates",
+    "BlackbodyPhotometry",
+    "PhotometryResult",
 ]
 
 
 def __getattr__(name):
+    if name in {"BlackbodyPhotometry", "PhotometryResult"}:
+        from popkin.observables.photometry import BlackbodyPhotometry, PhotometryResult
+
+        return {"BlackbodyPhotometry": BlackbodyPhotometry,
+                "PhotometryResult": PhotometryResult}[name]
+
     if name in {"calc_gw_snr", "gw_snr_mask", "select_gw_sources"}:
         from popkin.observables.gravitational_waves import (
             calc_gw_snr,
