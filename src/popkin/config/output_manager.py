@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 
 from popkin.config.logger import get_logger
-from popkin.utils import get_metallicity_str
 
 logger = get_logger(__name__)
 
@@ -89,20 +88,19 @@ class OutputManager:
         if batch_dir.exists():
             shutil.rmtree(batch_dir)
 
-    def start(self, targets, Z):
+    def start(self, filenames):
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
         logger.info(
             f"[OutputManager] Configuration: format={self.output_format}, "
-            f"targets={len(targets)}, writers/target={self.writer_count}, "
+            f"targets={len(filenames)}, writers/target={self.writer_count}, "
             f"queue_maxsize={self.queue_maxsize}, "
             f"batch_max={self.batch_max_bytes / 1024 ** 2:.0f}MB, "
             f"merge_workers={self.merge_workers}",
             extra={"console": True},
         )
 
-        for target in targets:
-            filename = f"{target['filename']}_{get_metallicity_str(Z)}"
+        for filename in filenames:
             queues = []
 
             for writer_id in range(self.writer_count):

@@ -39,11 +39,13 @@ class Cosmos:
     center, not the logarithm of the linear arithmetic mean. The old model's
     additional 0.5-dex shift is not applied.
 
-    Each metallicity simulation represents a bin with logarithmic midpoint
-    boundaries. Uncovered distribution tails are reported separately rather
-    than redistributed over the simulated bins. These empirical histories
-    describe Population I/II formation; evaluations beyond their calibrated
-    redshift ranges are extrapolations.
+    Discrete metallicity grids remain supported through
+    ``metallicity_probabilities``. Population synthesis can instead sample
+    continuous birth metallicities from the SFR-weighted cosmic history and
+    reweight each track by its proposal density in ``event_rate``. In either
+    mode, uncovered metallicity tails contribute no events. These empirical
+    histories describe Population I/II formation; evaluations beyond their
+    calibrated redshift ranges are extrapolations.
     """
 
     def __init__(
@@ -78,6 +80,7 @@ class Cosmos:
         self.metallicity_scheme = metallicity_scheme
         self.cosmology = cosmology
         self._age_to_log1pz = None
+        self._metallicity_proposal_cache = {}
 
     @staticmethod
     def _redshift_array(redshift):
@@ -183,6 +186,56 @@ class Cosmos:
         probabilities, _, _, _ = self.metallicity_probabilities(redshift, metallicity_grid)
         return probabilities * self.sfr(redshift)
 
+    def sample_metallicities(self, size, metallicity_range, *, rng=None):
+        """Sample continuous Z from the cosmic SFR-weighted history.
+
+        The proposal is the metallicity distribution marginalized over cosmic
+        star formation from z=0 to z=10, truncated to ``metallicity_range``.
+        Returns sampled Z and the proposal density per unit Z. The latter is
+        needed to reweight events at their individual formation redshifts.
+        """
+        if (not isinstance(size, (int, np.integer)) or isinstance(size, (bool, np.bool_))
+                or size < 0):
+            raise ValueError("size must be a non-negative integer")
+        if (not isinstance(metallicity_range, tuple) or len(metallicity_range) != 2):
+            raise ValueError("metallicity_range must be a (Z_min, Z_max) tuple")
+        z_min, z_max = map(float, metallicity_range)
+        if not (np.isfinite(z_min) and np.isfinite(z_max) and 0 < z_min < z_max):
+            raise ValueError("metallicity_range must be finite, positive, and increasing")
+        key = (z_min, z_max)
+        if key not in self._metallicity_proposal_cache:
+            log_edges = np.linspace(np.log(z_min), np.log(z_max), 2049)
+            log_centers = 0.5 * (log_edges[:-1] + log_edges[1:])
+            metallicity = np.exp(log_centers)
+            redshift = np.linspace(0.0, 10.0, 1025)
+            cosmic_age = np.asarray(self.age(redshift))
+            order = np.argsort(cosmic_age)
+            age = cosmic_age[order]
+            redshift = redshift[order]
+            integrand = self.sfr(redshift)[:, None] * self.metallicity_pdf(
+                metallicity[None, :], redshift[:, None],
+            )
+            proposal_per_dex = np.trapezoid(integrand, x=age, axis=0) * np.log(10.0) * metallicity
+            bin_probability = proposal_per_dex * np.diff(log_edges)
+            total_probability = bin_probability.sum()
+            if not np.isfinite(total_probability) or total_probability <= 0:
+                raise ValueError("Cosmic history has no metallicity probability in the requested range")
+            bin_probability /= total_probability
+            self._metallicity_proposal_cache[key] = (log_edges, bin_probability)
+
+        log_edges, bin_probability = self._metallicity_proposal_cache[key]
+        random = np.random.default_rng(rng).random(size)
+        cumulative = np.r_[0.0, np.cumsum(bin_probability)]
+        bins = np.minimum(np.searchsorted(cumulative, random, side="right") - 1,
+                          len(bin_probability) - 1)
+        widths = np.diff(log_edges)
+        log_z = log_edges[bins] + widths[bins] * (
+            random - cumulative[bins]
+        ) / bin_probability[bins]
+        metallicity = np.exp(log_z)
+        proposal_pdf = bin_probability[bins] / (widths[bins] * metallicity)
+        return metallicity, proposal_pdf
+
     def age(self, redshift):
         """Return cosmic age since the Big Bang, in Myr."""
         redshift = self._redshift_array(redshift)
@@ -273,9 +326,11 @@ class Cosmos:
         system probability, including the binary fraction where applicable.
         It is not divided by the evolution output's dt or normalized again.
 
-        metallicity_grid lists all simulated metallicities in increasing
-        order, including those with no target events. Event Z values must
-        match grid values exactly. The same population model must have been
+        With a metallicity_grid, this uses discrete metallicity bins and each
+        event Z must match a grid point. With metallicity_grid=None, events
+        must also contain Z_birth and metallicity_pdf: the sampled birth
+        metallicity and its per-system proposal density q(Z). The continuous
+        estimator uses p(Z | z_form) / q(Z). The same population model must have been
         used for every batch; its average_system_mass() supplies the full
         initial-population mass normalization in solar masses.
 
@@ -294,15 +349,28 @@ class Cosmos:
         lifetimes.
         """
         redshift = self._redshift_array(redshift)
-        self.metallicity_bin_edges(metallicity_grid)
-        grid = np.asarray(metallicity_grid, dtype=float)
+        continuous_Z = metallicity_grid is None
+        if continuous_Z:
+            grid = None
+        else:
+            self.metallicity_bin_edges(metallicity_grid)
+            grid = np.asarray(metallicity_grid, dtype=float)
         events = np.asarray(events)
         required_fields = {"Z", "weight", "delay_time"}
+        if continuous_Z:
+            required_fields.update(("Z_birth", "metallicity_pdf"))
         if events.ndim != 1 or not required_fields.issubset(events.dtype.names or ()):
             raise ValueError(
-                "events must be a one-dimensional structured array with Z, weight, and delay_time"
+                "events must be a one-dimensional structured array with "
+                + ", ".join(sorted(required_fields))
             )
         event_Z = np.asarray(events["Z"], dtype=float)
+        if continuous_Z:
+            Z_birth = np.asarray(events["Z_birth"], dtype=float)
+            if np.any(~np.isfinite(Z_birth)) or np.any(Z_birth <= 0.0):
+                raise ValueError("continuous-Z events require finite, positive Z_birth values")
+        else:
+            Z_birth = event_Z
         weights = np.asarray(events["weight"], dtype=float)
         delays = np.asarray(events["delay_time"], dtype=float)
         if np.any(~np.isfinite(event_Z)) or np.any(event_Z <= 0.0):
@@ -310,9 +378,15 @@ class Cosmos:
         for name, values in (("weight", weights), ("delay_time", delays)):
             if np.any(~np.isfinite(values)) or np.any(values < 0.0):
                 raise ValueError(f"event {name} values must be finite and non-negative")
-        bin_indices = np.searchsorted(grid, event_Z)
-        if np.any(bin_indices >= grid.size) or np.any(grid[bin_indices] != event_Z):
-            raise ValueError("every event Z must match a simulated metallicity_grid value")
+        if continuous_Z:
+            proposal_pdf = np.asarray(events["metallicity_pdf"], dtype=float)
+            if np.any(~np.isfinite(proposal_pdf)) or np.any(proposal_pdf <= 0.0):
+                raise ValueError("continuous-Z events require finite, positive metallicity_pdf values")
+            bin_indices = None
+        else:
+            bin_indices = np.searchsorted(grid, event_Z)
+            if np.any(bin_indices >= grid.size) or np.any(grid[bin_indices] != event_Z):
+                raise ValueError("every event Z must match a simulated metallicity_grid value")
         mean_mass = float(population.average_system_mass())
         if not np.isfinite(mean_mass) or mean_mass <= 0.0:
             raise ValueError("population average_system_mass() must be finite and positive")
@@ -322,22 +396,34 @@ class Cosmos:
         if events.size == 0:
             return float(rates) if rates.ndim == 0 else rates
         if not include_delay:
-            probabilities, _, _, _ = self.metallicity_probabilities(redshift, grid)
-            if per_event:
-                weight_shape = (events.size,) + (1,) * redshift.ndim
-                rates = (
-                    self.sfr(redshift)
-                    * probabilities[bin_indices] * weights.reshape(weight_shape)
-                    / mean_mass
+            if continuous_Z:
+                target_pdf = self.metallicity_pdf(
+                    Z_birth.reshape((-1,) + (1,) * redshift.ndim), redshift,
                 )
+                proposal_shape = (events.size,) + (1,) * redshift.ndim
+                rates = (
+                    self.sfr(redshift) * target_pdf
+                    * (weights / proposal_pdf).reshape(proposal_shape) / mean_mass
+                )
+                if not per_event:
+                    rates = rates.sum(axis=0)
             else:
-                bin_weights = np.bincount(bin_indices, weights=weights, minlength=grid.size)
-                weight_shape = (grid.size,) + (1,) * redshift.ndim
-                rates = (
-                    self.sfr(redshift)
-                    * np.sum(probabilities * bin_weights.reshape(weight_shape), axis=0)
-                    / mean_mass
-                )
+                probabilities, _, _, _ = self.metallicity_probabilities(redshift, grid)
+                if per_event:
+                    weight_shape = (events.size,) + (1,) * redshift.ndim
+                    rates = (
+                        self.sfr(redshift)
+                        * probabilities[bin_indices] * weights.reshape(weight_shape)
+                        / mean_mass
+                    )
+                else:
+                    bin_weights = np.bincount(bin_indices, weights=weights, minlength=grid.size)
+                    weight_shape = (grid.size,) + (1,) * redshift.ndim
+                    rates = (
+                        self.sfr(redshift)
+                        * np.sum(probabilities * bin_weights.reshape(weight_shape), axis=0)
+                        / mean_mass
+                    )
         else:
             for index in np.ndindex(redshift.shape):
                 formation = self.formation_redshift(float(redshift[index]), delays)
@@ -345,12 +431,19 @@ class Cosmos:
                 if not np.any(valid):
                     continue
                 formation = formation[valid]
-                probabilities, _, _, _ = self.metallicity_probabilities(formation, grid)
-                event_probabilities = probabilities[bin_indices[valid], np.arange(formation.size)]
-                contributions = (
-                    weights[valid] * self.sfr(formation) * event_probabilities
-                    / mean_mass
-                )
+                if continuous_Z:
+                    event_density = self.metallicity_pdf(Z_birth[valid], formation)
+                    contributions = (
+                        weights[valid] * self.sfr(formation) * event_density
+                        / (proposal_pdf[valid] * mean_mass)
+                    )
+                else:
+                    probabilities, _, _, _ = self.metallicity_probabilities(formation, grid)
+                    event_probabilities = probabilities[bin_indices[valid], np.arange(formation.size)]
+                    contributions = (
+                        weights[valid] * self.sfr(formation) * event_probabilities
+                        / mean_mass
+                    )
                 if per_event:
                     rates[(valid,) + index] = contributions
                 else:

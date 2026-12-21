@@ -2,13 +2,18 @@
 
 import numpy as np
 
+from popkin.config.controls_default import gw_snr_parameters
 from popkin.constants import sec_per_day
 
 
-def calc_gw_snr(data, orbit_integration):
-    """Calculate LISA signal-to-noise ratios for compact binary systems."""
-    import astropy.units as u
-    from legwork import source
+def calc_gw_snr(data, orbit_integration, *, parameters=None):
+    """Calculate compact-binary SNRs with the selected LEGWORK detector settings."""
+    settings = dict(gw_snr_parameters)
+    if parameters is not None:
+        unknown = parameters.keys() - settings.keys()
+        if unknown:
+            raise ValueError(f"Unknown GW SNR parameters: {', '.join(sorted(unknown))}")
+        settings.update(parameters)
 
     gw_snr_list = ["gw_snr", "gw_snr_orbit"] if orbit_integration else ["gw_snr"]
     gw_snr_data = np.full(
@@ -30,8 +35,36 @@ def calc_gw_snr(data, orbit_integration):
         & (f_orb_binary > 8e-9)
         & (f_orb_binary < 1e0)
     )
+    # SNRs are meaningful only for rows that represent a non-zero expected
+    # population count. Evolution-only rows (num == 0) can contain transient
+    # states such as a pre-merger snapshot that must not enter population SNRs.
+    if "num" in _data_columns(data):
+        num = np.asarray(data["num"], dtype=float)
+        mask &= np.isfinite(num) & (num > 0)
 
     if mask.any():
+        import astropy.units as u
+        from legwork import source
+
+        def quantity(value, unit):
+            if isinstance(value, str) and value == "auto":
+                return value
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                raise ValueError("GW duration and arm length must be positive or 'auto'") from None
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError("GW duration and arm length must be positive or 'auto'")
+            return value * unit
+
+        sc_params = {
+            "instrument": settings["instrument"],
+            "custom_psd": settings["custom_psd"],
+            "t_obs": quantity(settings["t_obs_yr"], u.yr),
+            "L": quantity(settings["arm_length_m"], u.m),
+            "approximate_R": settings["approximate_R"],
+            "confusion_noise": settings["confusion_noise"],
+        }
         data_compact = data[mask]
         m_1 = data_compact["m1"] * u.Msun
         m_2 = data_compact["m2"] * u.Msun
@@ -50,16 +83,9 @@ def calc_gw_snr(data, orbit_integration):
                 dist=dist,
                 ecc=ecc,
                 weights=weights,
-                interpolate_g=False,
-                interpolate_sc=True,
-                sc_params={
-                    "instrument": "LISA",
-                    "custom_psd": None,
-                    "t_obs": 4 * u.yr,
-                    "L": 2.5e9 * u.m,
-                    "approximate_R": False,
-                    "confusion_noise": "robson19",
-                },
+                interpolate_g=settings["interpolate_g"],
+                interpolate_sc=settings["interpolate_sc"],
+                sc_params=sc_params.copy(),
             )
             sources.get_snr()
             gw_snr_data[gw_snr][mask] = sources.snr

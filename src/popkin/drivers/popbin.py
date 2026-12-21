@@ -1,5 +1,6 @@
 """Binary star population synthesis driver."""
 
+from dataclasses import dataclass
 import multiprocessing as mp
 import os
 import queue
@@ -10,9 +11,14 @@ import numpy as np
 import tqdm
 
 from popkin.config.controls_default import (
-    parallel, max_time, metallicity_model, Z, Z_list, imf_scheme, binary_fraction,
+    parallel, metallicity_range_for_pop, max_evolution_time_myr,
+    milky_way_disk_qdf_parameters, milky_way_birth_metallicity_gradients,
+    milky_way_bulge_parameters, milky_way_bulge_transfer_fraction,
+    enable_galactic_bar, enable_galactic_spiral, milky_way_bar_parameters, milky_way_spiral_parameters,
+    enable_evolving_background, milky_way_evolving_background_parameters,
+    imf_scheme, binary_fraction,
     target_popbin, popbin_output_columns, simplify_output, output_format, output_precision,
-    enable_orbital_integration, include_GC_SMBH, info_orbit, calculate_gw_snr, jit_enabled,
+    enable_orbital_integration, enable_smbh, info_orbit, enable_gw_snr, gw_snr_parameters, jit_enabled,
     binary_mass_ratio_scheme, binary_orbit_scheme, binary_ecc_scheme,
     n_grid_popbin, m1_range, m2_range, log10_P_range, sep_range,
     parameter_space_sampling_method, parameter_space_random_seed,
@@ -22,16 +28,23 @@ from popkin.config.logger import get_logger, timer
 from popkin.config.output_manager import OutputManager
 from popkin.config.paths import paths
 from popkin.config.user_config import apply_user_config, log_loaded_configs
-from popkin.galaxies import MilkyWay
+from popkin.cosmos import Cosmos
+from popkin.drivers._galactic_births import (
+    GalacticBirths, add_galactic_output_columns, galactic_birth_columns,
+    galactic_step_counts, prepare_galactic_births,
+)
+from popkin.galaxies.MW.potential import galactic_orbit_potentials
 from popkin.kinematics.orbit import OrbitIntegrator
 from popkin.observables.gravitational_waves import calc_gw_snr
 from popkin.population import BinaryInitialConditions, StellarPopulationModel
 from popkin.stars.binary_star import BinaryStar
 from popkin.stars.single_star import SingleStar
 from popkin.utils import (
+    evolution_reached_endpoint,
     process_single_star_data, process_binary_star_data,
     merge_structured_data, select_structured_data,
-    search_popbin_source, get_metallicity_str,
+    search_popbin_source, population_metallicity_setup, population_output_name,
+    population_track_metallicities,
 )
 
 logger = get_logger(__name__)
@@ -42,22 +55,25 @@ loaded_configs = apply_user_config(globals(), "inlist", "inlist_popbin")
 log_loaded_configs(logger, loaded_configs)
 
 
-_WORKER_POP_ENVIRONMENT: MilkyWay | None = None
-_WORKER_POPULATION: StellarPopulationModel | None = None
-_WORKER_Z: float | None = None
-_WORKER_OUTPUT_QUEUES: dict[str, list] | None = None
+@dataclass(frozen=True)
+class _WorkerBatch:
+    parameter_space: np.ndarray
+    orbit_scheme: str
+    targets: tuple  # (output filename, target filter) pairs
+    output_queues: dict
+    fixed_Z: float | None
+    cosmic_metallicities: tuple[np.ndarray, np.ndarray] | None
+    galactic_births: GalacticBirths | None
+
+
+_WORKER_BATCH: _WorkerBatch | None = None
 _WORKER_QUEUE_CURSOR = 0
 
 
-def init_popbin_worker(population, environment, metallicity, output_queues):
-    """Store the population, optional environment, and track metallicity."""
-    global _WORKER_POP_ENVIRONMENT, _WORKER_POPULATION, _WORKER_Z
-    global _WORKER_OUTPUT_QUEUES, _WORKER_QUEUE_CURSOR
-
-    _WORKER_POP_ENVIRONMENT = environment
-    _WORKER_POPULATION = population
-    _WORKER_Z = float(metallicity)
-    _WORKER_OUTPUT_QUEUES = output_queues
+def init_popbin_worker(batch):
+    """Share batch data under fork; each task receives only its row index."""
+    global _WORKER_BATCH, _WORKER_QUEUE_CURSOR
+    _WORKER_BATCH = batch
     _WORKER_QUEUE_CURSOR = os.getpid()
 
 
@@ -65,10 +81,7 @@ def put_output_data(filename, data):
     """Put data into any available output queue; poll with wait when all queues are full."""
     global _WORKER_QUEUE_CURSOR
 
-    if _WORKER_OUTPUT_QUEUES is None:
-        raise RuntimeError("popbin worker output queues have not been initialized")
-
-    queues = _WORKER_OUTPUT_QUEUES[filename]
+    queues = _WORKER_BATCH.output_queues[filename]
     n_queues = len(queues)
 
     start = _WORKER_QUEUE_CURSOR % n_queues
@@ -90,12 +103,15 @@ def put_output_data(filename, data):
                 continue
 
 
-def create_binary(star1, star2, orbit_param, ecc, index, *, orbit_scheme):
+def create_binary(star1, star2, orbit_param, ecc, index, *, orbit_scheme,
+                  end_time_myr=max_evolution_time_myr):
     if orbit_scheme == "sana2012":
-        return BinaryStar(star1=star1, star2=star2, period=orbit_param, ecc=ecc, index=index)
+        return BinaryStar(star1=star1, star2=star2, period=orbit_param, ecc=ecc, index=index,
+                          max_evolution_time_myr=end_time_myr)
 
     if orbit_scheme == "hurley2002":
-        return BinaryStar(star1=star1, star2=star2, sep=orbit_param, ecc=ecc, index=index)
+        return BinaryStar(star1=star1, star2=star2, sep=orbit_param, ecc=ecc, index=index,
+                          max_evolution_time_myr=end_time_myr)
 
     raise ValueError(f"Unsupported orbit model: {orbit_scheme}")
 
@@ -128,7 +144,7 @@ def clean_old_outputs(filenames):
     removed = 0
 
     for filename in filenames:
-        for path in paths.data.glob(f"{filename}*"):
+        for path in paths.data.glob(f"{filename}.*"):
             if path.is_file():
                 path.unlink()
                 removed += 1
@@ -140,7 +156,7 @@ def clean_old_outputs(filenames):
         logger.info(f"[Cleanup] Deleted old outputs: {removed}", extra={"console": True})
 
 
-def log_population_progress(done, total, start_time, z, next_fraction):
+def log_population_progress(done, total, start_time, batch, next_fraction):
     """Log coarse-grained population-synthesis progress for batch/server runs."""
     if total <= 0:
         return next_fraction
@@ -154,7 +170,7 @@ def log_population_progress(done, total, start_time, z, next_fraction):
     remaining = (total - done) / rate if rate > 0 else float("nan")
 
     logger.info(
-        f"Population progress (Z={z}): {done}/{total} "
+        f"Population progress ({batch}): {done}/{total} "
         f"({fraction:.1%}), rate={rate:.1f} sys/s, "
         f"elapsed={elapsed:.0f}s, eta={remaining:.0f}s",
         extra={"console": False},
@@ -165,23 +181,29 @@ def log_population_progress(done, total, start_time, z, next_fraction):
     return next_fraction
 
 
-def popbin_main(args) -> None:
-    environment = _WORKER_POP_ENVIRONMENT
-    population = _WORKER_POPULATION
-    metallicity = _WORKER_Z
-
-    if (population is None or metallicity is None
-            or _WORKER_OUTPUT_QUEUES is None):
+def popbin_main(index: int) -> None:
+    batch = _WORKER_BATCH
+    if batch is None:
         raise RuntimeError("popbin worker has not been initialized")
 
-    index, row = args
-    m1, m2, orbit_param, ecc, weight = row
+    m1, m2, orbit_param, ecc, weight = batch.parameter_space[index]
+    galactic = batch.galactic_births
+    if galactic is not None:
+        birth = galactic.records[index]
+        window = galactic.windows[birth["window"]]
+        Z_birth, evolution_Z, _ = population_track_metallicities(index, float(birth["Z"]), None)
+        end_time_myr = window.tau_max * 1e3
+    else:
+        Z_birth, evolution_Z, proposal_pdf = population_track_metallicities(
+            index, batch.fixed_Z, batch.cosmic_metallicities,
+        )
+        end_time_myr = max_evolution_time_myr
 
-    star1 = SingleStar(type=1, mass=m1, Z=metallicity, index=index)
-    star2 = SingleStar(type=1, mass=m2, Z=metallicity, index=index)
+    star1 = SingleStar(type=1, mass=m1, Z=evolution_Z, index=index)
+    star2 = SingleStar(type=1, mass=m2, Z=evolution_Z, index=index)
     binary = create_binary(
         star1, star2, orbit_param, ecc, index,
-        orbit_scheme=population.binary_config.orbit_scheme,
+        orbit_scheme=batch.orbit_scheme, end_time_myr=end_time_myr,
     )
 
     try:
@@ -194,27 +216,33 @@ def popbin_main(args) -> None:
         )
         return
 
+    if not evolution_reached_endpoint(binary):
+        return
+
     star1_data = process_single_star_data(star1)
     star2_data = process_single_star_data(star2)
     binary_data = process_binary_star_data(binary, star1, star2)
 
-    if isinstance(environment, MilkyWay) and binary_data["time"][-1] < max_time:
-        return
+    if galactic is not None:
+        try:
+            dt, rate, num = galactic_step_counts(binary_data["time"], window, weight, galactic.system_count)
+        except ValueError as e:
+            logger.error("Cannot count Galactic births for system %s: %s", index, e)
+            return
+    else:
+        dt = np.diff(binary_data["time"], append=binary_data["time"][-1])
 
-    files = []
-    conditions = []
+    matches = []
 
-    for target in target_popbin:
+    for filename, target in batch.targets:
         condition = search_popbin_source(star1_data, star2_data, binary_data, target)
+        if galactic is not None:
+            condition &= num > 0
         if np.any(condition):
-            files.append(f"{target['filename']}_{get_metallicity_str(metallicity)}")
-            conditions.append(condition)
+            matches.append((filename, condition))
 
-    if not files:
+    if not matches:
         return
-
-    dt = np.zeros(len(binary_data))
-    dt[:-1] = np.diff(binary_data["time"])
 
     extra_dtype = [
         ("index", "i8"),
@@ -222,16 +250,27 @@ def popbin_main(args) -> None:
         ("weight", "f8"),
         ("dt", "f8"),
     ]
-    if isinstance(environment, MilkyWay):
-        extra_dtype.append(("num", "f8"))
-    binary_extra = np.zeros(len(binary_data), dtype=extra_dtype)
+    is_cosmic = batch.cosmic_metallicities is not None
+    if galactic is not None or is_cosmic:
+        extra_dtype.append(("Z_birth", "f8"))
+    if is_cosmic:
+        extra_dtype.append(("metallicity_pdf", "f8"))
+    binary_extra = np.empty(len(binary_data), dtype=extra_dtype)
     binary_extra["index"] = index
-    binary_extra["Z"] = metallicity
+    binary_extra["Z"] = evolution_Z
     binary_extra["weight"] = weight
     binary_extra["dt"] = dt
+    if galactic is not None or is_cosmic:
+        binary_extra["Z_birth"] = Z_birth
+    if is_cosmic:
+        binary_extra["metallicity_pdf"] = proposal_pdf
 
     data_parts = [binary_data, binary_extra]
     cols_output = list(popbin_output_columns["binary"])
+    if galactic is not None or is_cosmic:
+        cols_output.extend(col for col in ("Z_birth", "Z") if col not in cols_output)
+    if is_cosmic and "metallicity_pdf" not in cols_output:
+        cols_output.append("metallicity_pdf")
 
     for star_name, star_data in [("star1", star1_data), ("star2", star2_data)]:
         cols_star = popbin_output_columns.get(star_name)
@@ -241,39 +280,29 @@ def popbin_main(args) -> None:
         data_parts.append(create_prefixed_star_data(star_name, star_data, cols_star))
         cols_output += [f"{star_name}_{col}" for col in cols_star]
 
-    # Milky Way environment: generate birth rates, counts, positions, and optionally integrate orbits and calculate GW SNR.
-    if isinstance(environment, MilkyWay):
-        try:
-            stars = environment.generate_star(
-                tau=binary_data["time"] / 1000, weight=weight,
-            )
-        except Exception as e:
-            logger.error(
-                f"Failed to generate stellar samples from population environment: {type(e).__name__}: {e} | "
-                f"Initial params: index={index}, m1={m1:.2f}, m2={m2:.2f}, orbit={orbit_param:.2f}, ecc={ecc:.3f}",
-                extra={"console": True},
-            )
-            return
+    if galactic is not None:
+        data_parts.append(galactic_birth_columns(birth, window, rate, num))
+        add_galactic_output_columns(cols_output, population_environment_columns)
 
-        binary_birth = stars[[
-            "origin", "ini_x", "ini_y", "ini_z", "ini_rho", "ini_phi", "ini_dist", "rate",
-        ]]
-        binary_extra["num"] = dt * binary_birth["rate"] * 1e6
-        data_parts.append(binary_birth)
-        binary_data = merge_structured_data(data_parts)
-        cols_output += population_environment_columns.get(population_environment, [])
+    binary_data = merge_structured_data(data_parts)
 
+    if galactic is not None:
         if enable_orbital_integration:
             orbit = OrbitIntegrator(
                 data=binary_data,
                 obj_type="binary",
                 info_orbit=info_orbit,
-                include_GC_SMBH=include_GC_SMBH,
                 base_seed=index,
+                enable_smbh=enable_smbh,
+                enable_bar=enable_galactic_bar, enable_spiral=enable_galactic_spiral,
+                enable_evolving_background=enable_evolving_background,
+                bar_parameters=milky_way_bar_parameters, spiral_parameters=milky_way_spiral_parameters,
+                evolving_background_parameters=milky_way_evolving_background_parameters,
+                birth_lookback_gyr=window.tau_max,
             )
 
             try:
-                orbit.integrate()
+                orbit.integrate(single_birth=True)
             except Exception as e:
                 logger.error(
                     f"Orbit integration failed: {type(e).__name__}: {e} | "
@@ -285,50 +314,81 @@ def popbin_main(args) -> None:
             binary_data = merge_structured_data([orbit.data, orbit.orbit_data])
             cols_output += orbit.cols_orbit
 
-        if calculate_gw_snr:
-            gw_snr_data = calc_gw_snr(data=binary_data, orbit_integration=enable_orbital_integration)
+        if enable_gw_snr:
+            gw_snr_data = calc_gw_snr(
+                data=binary_data, orbit_integration=enable_orbital_integration,
+                parameters=gw_snr_parameters,
+            )
             binary_data = merge_structured_data([binary_data, gw_snr_data])
             cols_output += list(gw_snr_data.dtype.names)
-    
-    # None environment: no birth rates, counts, positions, orbit integration, or GW SNR calculation.
-    else:
-        binary_data = merge_structured_data(data_parts)
 
     if simplify_output:
         mask = create_simplify_mask(binary_data)
 
-        for filename, condition in zip(files, conditions):
+        for filename, condition in matches:
             put_output_data(
                 filename,
                 select_structured_data(binary_data, cols_output, mask | condition),
             )
     else:
         data_out = select_structured_data(binary_data, cols_output)
-        for filename in files:
+        for filename, _ in matches:
             put_output_data(filename, data_out)
 
 
 @timer("Binary Population Synthesis")
 def popbin() -> None:
-    if population_environment in ("m31", "star_cluster"):
-        raise NotImplementedError(
-            f"Population environment {population_environment!r} is not implemented. "
-            "Currently supported: 'milky_way', 'cosmos', or None."
-        )
-    if population_environment not in ("milky_way", "cosmos", None):
-        raise ValueError("population_environment must be 'milky_way', 'cosmos', or None")
-
-    if metallicity_model not in ("constant", "enrichment"):
-        raise ValueError(
-            f"Unsupported metallicity model: '{metallicity_model}'. "
-            f"Expected 'constant' or 'enrichment'."
-        )
-
+    # Check that target sources are configured.
     if not target_popbin:
         raise ValueError(
             "Empty target list. Please provide at least one target source.\n"
             "Documentation reference: /src/popkin/config/controls_default.py"
         )
+
+    # Validate and log the population environment.
+    if population_environment == "milky_way":
+        if enable_orbital_integration:
+            galactic_orbit_potentials(
+                enable_smbh=enable_smbh, enable_bar=enable_galactic_bar,
+                enable_spiral=enable_galactic_spiral, enable_evolving_background=enable_evolving_background,
+                bar_parameters=milky_way_bar_parameters, spiral_parameters=milky_way_spiral_parameters,
+                evolving_background_parameters=milky_way_evolving_background_parameters,
+            )
+            logger.info("Orbit potential options: evolving background=%s; SMBH=%s; bar=%s; spiral arms=%s.",
+                        enable_evolving_background, enable_smbh, enable_galactic_bar, enable_galactic_spiral,
+                        extra={"console": True})
+        logger.info(
+            "Population environment: Milky Way. Galactic birth sampling is enabled; "
+            f"orbit integration is {'enabled' if enable_orbital_integration else 'disabled'}; "
+            f"GW SNR calculation is {'enabled' if enable_gw_snr else 'disabled'}.",
+            extra={"console": True},
+        )
+    elif population_environment == "cosmos":
+        logger.info(
+            "Population environment: cosmos.",
+            extra={"console": True},
+        )
+    elif population_environment is None:
+        logger.info(
+            "Population environment: none.",
+            extra={"console": True},
+        )
+    elif population_environment in ("m31", "star_cluster"):
+        raise NotImplementedError(
+            f"Population environment {population_environment!r} is not implemented. "
+            "Currently supported: 'milky_way', 'cosmos', or None."
+        )
+    else:
+        raise ValueError("population_environment must be 'milky_way', 'cosmos', or None")
+
+    metallicity_plan = population_metallicity_setup(
+        population_environment, metallicity_range_for_pop,
+    )
+
+    logger.info(
+        f"Population synthesis metallicity setup: {metallicity_plan.description}",
+        extra={"console": True},
+    )
 
     binary_config = BinaryInitialConditions(
         mass_ratio_scheme=binary_mass_ratio_scheme,
@@ -339,6 +399,11 @@ def popbin() -> None:
         imf=imf_scheme,
         binary_fraction=binary_fraction,
         binary_config=binary_config,
+    )
+    logger.info(
+        f"Initial population: IMF={population.imf.scheme}, "
+        f"binary_fraction={population.binary_fraction!r}",
+        extra={"console": True},
     )
 
     if binary_config.orbit_scheme == "sana2012":
@@ -357,10 +422,11 @@ def popbin() -> None:
         random_seed=parameter_space_random_seed,
     )
 
-    tasks = list(enumerate(ini_parameter_space))
+    ini_parameter_space.setflags(write=False)
+    n_systems = len(ini_parameter_space)
 
     logger.info(
-        f"Parameter space generated: systems={len(tasks)}, "
+        f"Parameter space generated: systems={n_systems}, "
         f"sampling_method={parameter_space_sampling_method}, "
         f"random_seed={parameter_space_random_seed}, "
         f"total_weight={ini_parameter_space[:, 4].sum():.10g}",
@@ -377,35 +443,35 @@ def popbin() -> None:
             orbit_scheme=binary_config.orbit_scheme,
         ).evolve()
 
-    z_values = [Z] if metallicity_model == "constant" else Z_list
-    model_name = "Constant metallicity" if metallicity_model == "constant" else "Enrichment metallicity"
-    logger.info(f"Using {model_name} model, Z values: {z_values}", extra={"console": True})
-
     worker_parallel = max(1, int(parallel))
 
-    if population_environment is None:
-        logger.info(
-            "No population environment: birth rates, counts, positions, "
-            "Galactic orbit integration, and GW SNR calculation are skipped.",
-            extra={"console": True},
+    galactic_births = cosmic_metallicities = None
+    # Keep environmental draws independent of the initial mass and orbit grid.
+    seed = np.random.SeedSequence(parameter_space_random_seed, spawn_key=(1,))
+    if population_environment == "milky_way":
+        galactic_births = prepare_galactic_births(
+            population, metallicity_plan.bounds, n_systems, seed,
+            max_evolution_time_myr=max_evolution_time_myr,
+            qdf_parameters=milky_way_disk_qdf_parameters,
+            metallicity_gradients=milky_way_birth_metallicity_gradients,
+            enable_evolving_background=enable_evolving_background,
+            evolving_background_parameters=milky_way_evolving_background_parameters,
+            bulge_parameters=milky_way_bulge_parameters,
+            bulge_transfer_fraction=milky_way_bulge_transfer_fraction, logger=logger,
         )
+    elif population_environment == "cosmos":
+        cosmic_metallicities = Cosmos().sample_metallicities(n_systems, metallicity_plan.bounds, rng=seed)
+        for values in cosmic_metallicities:
+            values.setflags(write=False)
 
-    for z in z_values:
-        logger.info(f"Starting evolution for Z={z}", extra={"console": True})
+    for batch in metallicity_plan.batches:
+        logger.info(f"Starting evolution for {batch.label}", extra={"console": True})
 
-        environment = None
-        if population_environment == "milky_way":
-            environment = MilkyWay(
-                metallicity_model=metallicity_model,
-                Z=z,
-                population=population,
-            )
-            logger.info("Milky Way environment created successfully", extra={"console": True})
-
-        filenames = [
-            f"{target['filename']}_{get_metallicity_str(z)}"
+        targets = tuple(
+            (population_output_name(target["filename"], population_environment, batch.value), target)
             for target in target_popbin
-        ]
+        )
+        filenames = [filename for filename, _ in targets]
         clean_old_outputs(filenames)
 
         manager = OutputManager(
@@ -414,7 +480,7 @@ def popbin() -> None:
             output_format=output_format,
             output_precision=output_precision,
         )
-        queues = manager.start(targets=target_popbin, Z=z)
+        queues = manager.start(filenames)
 
         logger.info(f"Parallel configuration: workers={worker_parallel}, chunksize=50", extra={"console": True})
 
@@ -422,24 +488,24 @@ def popbin() -> None:
         next_progress_fraction = POPBIN_PROGRESS_LOG_STEP
         completed_tasks = 0
 
-        pool = mp.Pool(
-            processes=worker_parallel,
-            initializer=init_popbin_worker,
-            initargs=(population, environment, z, queues),
+        worker_batch = _WorkerBatch(
+            ini_parameter_space, binary_config.orbit_scheme, targets, queues,
+            batch.value, cosmic_metallicities, galactic_births,
         )
+        pool = mp.Pool(processes=worker_parallel, initializer=init_popbin_worker, initargs=(worker_batch,))
         try:
             for _ in tqdm.tqdm(
-                pool.imap_unordered(popbin_main, tasks, chunksize=50),
-                total=len(tasks),
-                desc=f"Population synthesis progress (Z={z})",
+                pool.imap_unordered(popbin_main, range(n_systems), chunksize=50),
+                total=n_systems,
+                desc=f"Population synthesis progress ({batch.label})",
                 unit="sys",
             ):
                 completed_tasks += 1
                 next_progress_fraction = log_population_progress(
                     completed_tasks,
-                    len(tasks),
+                    n_systems,
                     progress_start,
-                    z,
+                    batch,
                     next_progress_fraction,
                 )
             pool.close()

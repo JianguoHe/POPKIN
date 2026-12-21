@@ -1,90 +1,55 @@
+"""Plot the model’s star-formation-rate density in lookback time and [M/H].
+
+This diagnostic sums over birth radii and combines both chemical sequences.
+"""
+
 from pathlib import Path
 
-import numpy as np
-import seaborn as sns
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.colors import LogNorm
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+from popkin.config import controls_default
+from popkin.galaxies import MilkyWay
 
-Z_sun = 0.0142
-Fm = -1
-nabla_Fe_to_H = -0.075
-def cal_Z(R, tau):
-    Fe_to_H = Fm + nabla_Fe_to_H * R - (Fm + nabla_Fe_to_H * 8.7) * (1 - tau / 12) ** 0.3
-    log10_Z = 0.977 * Fe_to_H + np.log10(Z_sun)
-    Z = 10 ** log10_Z
-    return Z
 
-# print(cal_Z(20, 10))
-# Define the number of grid cells.
-R_grid = 20
-tau_grid = 12
+FIGURE_DIR = Path(__file__).resolve().parent / "figures" / "diagnostics"
 
-# Define the R and tau ranges.
-R_edges = np.linspace(0, R_grid, R_grid + 1)  # R bin edges.
-tau_edges = np.linspace(0, tau_grid, tau_grid + 1)  # tau bin edges.
 
-# Initialize the mean-metallicity array.
-Z_mean = np.zeros((R_grid, tau_grid))
+def main():
+    galaxy = MilkyWay()
+    tau_edges = np.linspace(0.0, controls_default.MILKY_WAY_AGE, 261)
+    tau = 0.5 * (tau_edges[:-1] + tau_edges[1:])
+    mh_edges = np.linspace(-1.0, 0.5, 301)
+    rate_density = np.zeros((len(mh_edges) - 1, len(tau)))
 
-# Target metallicity array.
-target_array = np.array([1e-4, 2e-4, 3e-4, 4e-4, 5e-4, 6e-4, 7e-4, 8e-4, 9e-4,
-                         1e-3, 2e-3, 3e-3, 4e-3, 5e-3, 6e-3, 7e-3, 8e-3, 9e-3,
-                         1e-2, 2e-2, 3e-2])
+    for cohort in galaxy._birth_cohorts:
+        window = cohort.window
+        inside = (tau >= window.tau_min) & (tau < window.tau_max)
+        probability = cohort.marginal.probability_between(mh_edges[:-1], mh_edges[1:])
+        density = probability / np.diff(mh_edges)
+        rate_density[:, inside] += density[:, None] * window.sfr(tau[inside])
 
-RNG_SEED = 1
-rng = np.random.default_rng(RNG_SEED)
+    plt.rcParams.update({"font.family": "DejaVu Sans", "axes.labelsize": 12,
+                         "xtick.labelsize": 10, "ytick.labelsize": 10,
+                         "pdf.fonttype": 42, "ps.fonttype": 42})
+    fig, ax = plt.subplots(figsize=(10.5, 4.4), layout="constrained")
+    positive = rate_density[rate_density > 0]
+    image = ax.pcolormesh(
+        tau_edges, mh_edges, rate_density, shading="auto", cmap="viridis", rasterized=True,
+        norm=LogNorm(vmin=positive.min(), vmax=positive.max()),
+    )
+    colorbar = fig.colorbar(image, ax=ax, pad=.015)
+    colorbar.set_label(r"Formed-mass rate density ($M_\odot\,\mathrm{yr}^{-1}\,\mathrm{dex}^{-1}$)")
+    ax.set(xlabel=r"Lookback time, $\tau$ (Gyr)",
+           ylabel=r"Metallicity, $[\mathrm{M/H}]$",
+           ylim=(mh_edges[0], mh_edges[-1]), xlim=(tau_edges[0], tau_edges[-1]))
+    ax.grid(alpha=.15)
 
-# Compute the mean metallicity in each grid cell.
-for i in range(tau_grid):
-    for j in range(R_grid):
-        # Define the grid-cell range.
-        R_min, R_max = R_edges[j], R_edges[j + 1]
-        tau_min, tau_max = tau_edges[i], tau_edges[i + 1]
+    FIGURE_DIR.mkdir(parents=True, exist_ok=True)
+    fig.savefig(FIGURE_DIR / "Metallicity_Grid.pdf", dpi=300, bbox_inches="tight")
+    plt.close(fig)
 
-        # Randomly sample within the grid cell.
-        R_samples = rng.uniform(R_min, R_max, 1000)
-        tau_samples = rng.uniform(tau_min, tau_max, 1000)
 
-        # Compute metallicities and take the mean.
-        Z_samples = cal_Z(R_samples, tau_samples)
-        mean_value = np.mean(Z_samples)
-
-        # Find the closest value in the target array.
-        closest_value = target_array[np.argmin(np.abs(target_array - mean_value))]
-        Z_mean[j, i] = closest_value  # Update the grid with the closest value.
-
-        # print(mean_value, closest_value)
-
-# # Flatten and sort in descending order.
-# Z_flat = Z_mean.flatten()
-# Z_sorted = np.sort(Z_flat)[::-1]  # Sort in descending order.
-#
-# # Output the sorted result.
-# print("Flattened and sorted metallicity values:", np.unique(Z_sorted))
-print(Z_mean)
-
-plt.rcParams['axes.labelsize'] = 14
-plt.rcParams['xtick.labelsize'] = 14
-plt.rcParams['ytick.labelsize'] = 14
-
-# Plot the heat map with seaborn.
-plt.figure(figsize=(12, 8))
-sns.heatmap(Z_mean, cmap='viridis', cbar_kws={'label': 'Z', 'pad': 0.03,}, annot=True,
-            xticklabels=np.arange(tau_grid),  # tau tick labels.
-            yticklabels=np.arange(R_grid),    # R tick labels.
-            norm=LogNorm())
-
-plt.xlabel(r'$\tau$ (Gyr)')
-plt.ylabel(r'$R$ (kpc)')
-# plt.title('Metallicity Space-Time Grid')
-
-plt.xticks(ticks=np.arange(tau_grid+1), labels=np.arange(0, tau_grid+1))  # Set tau ticks from 0 to 12.
-plt.yticks(ticks=np.arange(R_grid+1), labels=np.arange(0, R_grid+1))    # Set R ticks from 0 to 15.
-# Invert the y-axis so that R increases from bottom to top.
-plt.gca().invert_yaxis()
-
-plt.tight_layout()
-plt.savefig(SCRIPT_DIR / 'figures' / 'Metallicity_Grid.pdf', dpi=300, bbox_inches='tight')
-plt.show()
+if __name__ == "__main__":
+    main()

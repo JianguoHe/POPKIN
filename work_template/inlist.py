@@ -20,26 +20,27 @@ jit_enabled = False
 # Number of worker processes. Used only by population synthesis drivers.
 parallel = 4
 
+# Optional evolution limits for SSE, BSE, POPSIN, and POPBIN.
+# max_evolution_time_myr = 13000.0  # Maximum duration, in Myr.
+# max_evolution_steps = 20000      # Maximum number of steps.
+
 
 # ==================================================================================================================
 #                                                    Stellar metallicity
 # ==================================================================================================================
 
-# Metallicity for single/binary star evolution and population synthesis with constant metallicity model
+# Metallicity for standalone single/binary evolution only.
 Z = 0.02
 
-# Metallicity model for population synthesis:
-#   - 'constant':   fixed metallicity
-#   - 'enrichment': enrichment metallicity list
-metallicity_model = 'constant'
-
-# Metallicity range for population synthesis (enrichment model)
-Z_list = [
-    # 0.03,
-    0.01, 0.02, 0.03,
-    0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008, 0.009,
-    0.0002, 0.0003, 0.0004, 0.0005, 0.0006, 0.0007, 0.0008, 0.0009
-]
+# Metallicity configuration for population synthesis.
+# The Milky Way requires a (Z_min, Z_max) tuple and draws birth Z continuously.
+# Cosmos requires a (Z_min, Z_max) tuple and samples birth Z continuously.
+# With population_environment=None, a scalar or list selects discrete tracks.
+# metallicity_range_for_pop = {
+#     'milky_way': (0.0001, 0.06),
+#     'cosmos': (0.0001, 0.03),
+#     None: [0.01, 0.02, 0.03],
+# }
 
 
 # ==================================================================================================================
@@ -47,10 +48,17 @@ Z_list = [
 # ==================================================================================================================
 
 # Initial mass function. Options: 'kroupa2002', 'kroupa1993', 'weisz2015'.
-imf_scheme = 'kroupa2002'
+# imf_scheme = 'kroupa2002'
 
-# Binary system fraction: a number in [0, 1] or 'haaften2013'.
-binary_fraction = 'haaften2013'
+# Binary system fraction: 'offner2023', 'haaften2013', or a number in [0, 1].
+binary_fraction = 'offner2023'
+
+# Eccentricity distribution: 'zero' (circular), 'uniform', or 'thermal'.
+# binary_ecc_scheme = 'zero'
+
+# Orbital distribution: 'sana2012' (log period) or 'hurley2002' (separation).
+# Choose the corresponding sampling range in inlist_popbin.py.
+# binary_orbit_scheme = 'sana2012'
 
 
 # ==================================================================================================================
@@ -63,11 +71,41 @@ population_environment = 'milky_way'
 
 
 # ==================================================================================================================
+#                                               Galactic configuration
+# ==================================================================================================================
+# Fraction of total 12–13 Gyr high-alpha formed mass assigned to the old bulge.
+# milky_way_bulge_transfer_fraction = 0.5
+
+# Use evolving axisymmetric snapshots for birth qDFs and the continuous
+# background if Galactic orbits are integrated.
+enable_evolving_background = False
+# Override only the desired settings; see controls_default.py for the full list.
+# milky_way_evolving_background_parameters = {
+#     "disk_initial_mass_fraction": 0.45,
+#     "halo_initial_amplitude_fraction": 0.65,
+# }
+
+# Target birth [M/H] gradient (dex/kpc); omitted age windows keep their defaults.
+# milky_way_birth_metallicity_gradients = {"high_alpha_disk": {(3., 5.): -0.030}}
+
+# For custom disk dispersions, see milky_way_disk_qdf_parameters in controls_default.py.
+
+
+# ==================================================================================================================
 #                                             Orbit integration configuration
 # ==================================================================================================================
 
 # Whether to enable Galactic orbit integration.
 enable_orbital_integration = False
+
+# Optional perturbations to the Galactic background.
+enable_smbh = False  # Galactic Center supermassive black hole (Sgr A*)
+enable_galactic_bar = False
+enable_galactic_spiral = False
+# Optional overrides (other entries retain their defaults in controls_default.py).
+# For the v1 evolving model, enable orbital integration, background, bar and spiral.
+# milky_way_bar_parameters = {"growth_gyr": (9.0, 8.0)}
+# milky_way_spiral_parameters = {"force_ratio": 0.01}
 
 
 # ==================================================================================================================
@@ -75,7 +113,10 @@ enable_orbital_integration = False
 # ==================================================================================================================
 
 # Whether to calculate gravitational-wave SNR for double compact objects.
-calculate_gw_snr = False
+enable_gw_snr = False
+# Optional LEGWORK overrides (unspecified keys keep their defaults).
+# gw_snr_parameters = {"t_obs_yr": 4.0, "confusion_noise": "robson19"}
+# See controls_default.py for detector, arm length, response, and interpolation options.
 
 
 # ==================================================================================================================
@@ -112,6 +153,9 @@ ccsn_remnant_maltsev_fallback = 0.5
 
 # Natal-kick prescription for CCSNe ('zero', 'maxwellian', 'lognormal', 'mandel2020').
 ccsn_kick_prescription = 'maxwellian'
+
+# Maxwellian natal-kick sigma for CCSNe [unit: km/s].
+ccsn_kick_maxwellian_sigma: float = 217.0
 
 
 # ==================================================================================================================

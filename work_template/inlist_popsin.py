@@ -8,10 +8,10 @@
 # ==================================================================================================================
 
 # Number of single-star mass grid points.
-n_grid_popsin = 1000
+n_grid_popsin = 10000
 
 # Stellar mass range [unit: M_sun].
-m_range = (0.1, 100.0)
+m_range = (0.1, 150.0)
 
 
 # ==================================================================================================================
@@ -41,6 +41,7 @@ target_popsin = [
 # popsin_data_dir = '~/'
 
 # Base columns independent of the population environment.
+# Milky Way and cosmos output both include Z_birth (sampled) and Z (used for evolution).
 # Environment columns are configured through population_environment_columns in inlist.py.
 popsin_output_columns = [
     'index', 'time', 'type', 'mass', 'M_core', 'R', 'L',

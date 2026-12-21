@@ -1,74 +1,47 @@
+"""Plot the target disk birth CDFs using the analytic within-annulus profile.
+
+This diagnostic is the annular input to the birth model before central-tracer
+allocation. It is not the CDF measured from calibrated qDF samples.
+"""
+
 from pathlib import Path
 
-import numpy as np
 import matplotlib.pyplot as plt
-from popkin.galaxies import MilkyWay
+import numpy as np
+
+from popkin.config import controls_default
+from popkin.galaxies.MW.birth_radial import DiskBirthRadialProfile
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+RADIUS_EDGES = controls_default.milky_way_birth_radius_edges_kpc
+SEQUENCES = (
+    ("low_alpha_disk", r"Low $\alpha$", "Blues"),
+    ("high_alpha_disk", r"High $\alpha$", "Reds"),
+)
 
 
-galaxy = MilkyWay()
+def main():
+    radius = np.linspace(0, 25, 1000)
+    fig, axes = plt.subplots(1, 2, figsize=(12, 5), sharey=True, layout="constrained")
+    for ax, (sequence, label, cmap) in zip(axes, SEQUENCES, strict=True):
+        epochs = controls_default.milky_way_birth_radial_fractions[sequence]
+        colors = plt.get_cmap(cmap)(np.linspace(.38, .9, len(epochs)))
+        for (window, fractions), color in zip(epochs.items(), colors, strict=True):
+            lo, hi = window
+            hr = controls_default.milky_way_disk_qdf_parameters[sequence][window]["hr"]
+            profile = DiskBirthRadialProfile(RADIUS_EDGES, fractions, hr)
+            ax.plot(radius, profile.cdf(radius), color=color,
+                    label=f"{lo:g}–{hi:g} Gyr")
+        ax.set(title=label, xlabel="Birth radius (kpc)", xlim=(0, 25), ylim=(0, 1.02))
+        ax.grid(alpha=.25)
+        ax.legend(loc="lower right", frameon=False, fontsize=9)
+    axes[0].set_ylabel("Cumulative birth-radius probability")
+    output = SCRIPT_DIR / "figures" / "diagnostics"
+    output.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output / "CDF_radial.pdf", bbox_inches="tight")
+    plt.close(fig)
 
 
-# R range.
-R = np.linspace(0, 25, 1000)
-
-# Different tau values.
-tau_values = range(0, 13)
-
-# Use a color palette.
-cmap = plt.get_cmap('coolwarm', len(tau_values))
-
-# Get colors from the colormap.
-colors = cmap(np.linspace(0, 1, len(tau_values)))
-
-plt.rcParams.update({
-    'axes.labelsize': 20,
-    'xtick.labelsize': 20,
-    'ytick.labelsize': 20,
-    'legend.fontsize': 13,
-    'legend.title_fontsize': 14,
-})
-
-max_slope_points = []  # Store (tau, R_max_slope, CDF_max_slope).
-
-# Plot.
-plt.figure(figsize=(8, 6))
-
-for i, tau in enumerate(tau_values):
-    # Compute CDF values.
-    CDF_values = galaxy.radial_cdf(R, tau)
-
-    dR = R[1] - R[0]  # R is uniformly spaced, so the step size is fixed.
-    PDF_values = np.gradient(CDF_values, dR)  # Compute the derivative (slope).
-    max_slope_idx = np.argmax(PDF_values)  # Find the index of the maximum slope.
-    R_max_slope = R[max_slope_idx]  # Corresponding R value.
-    CDF_max_slope = CDF_values[max_slope_idx]  # Corresponding CDF value.
-    max_slope_points.append((tau, R_max_slope, CDF_max_slope))
-    # print(tau, R_max_slope, CDF_max_slope)
-
-    plt.plot(R, CDF_values, label=f'τ = {tau} Gyr', color=cmap(i))
-
-# Extract and plot the maximum-slope points.
-max_slope_taus = [point[0] for point in max_slope_points]
-max_slope_R = [point[1] for point in max_slope_points]
-max_slope_CDF = [point[2] for point in max_slope_points]
-
-# Mark maximum-slope points with scatter points.
-plt.scatter(max_slope_R, max_slope_CDF, marker='o', edgecolor='black', facecolor=colors, s=30, zorder=5)
-
-plt.xlabel(r'$R$ (kpc)')
-plt.ylabel('CDF')
-plt.grid(True, which="both", ls="-", alpha=0.3)
-ax = plt.gca()
-ax.tick_params(axis='both', which='both', top=True, right=True,
-               labeltop=False, labelright=False, direction='in')
-# plt.legend(fontsize=12)
-plt.legend(title='Lookback Time')
-plt.xlim(0, 25)
-plt.ylim(0, max(galaxy.radial_cdf(25, tau) for tau in tau_values) * 1.1)
-
-plt.tight_layout()
-plt.savefig(SCRIPT_DIR / 'figures' / 'CDF_radial.pdf', dpi=300, bbox_inches='tight')
-
-plt.show()
+if __name__ == "__main__":
+    main()

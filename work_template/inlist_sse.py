@@ -18,7 +18,7 @@ index_sse = 10                             # Random seed. Optional; default is 1
 
 # Output columns.
 sse_output_columns= [
-    'time', 'type', 'mass', 'M_core', 'R', 'R_core', 'L', 'L_core',
+    'time', 'type', 'mass', 'M_core', 'R', 'R_core', 'L',
     'M_conv_env', 'R_conv_env', 'spin', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
     'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'
 ]

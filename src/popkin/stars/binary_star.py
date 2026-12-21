@@ -1,13 +1,13 @@
 import numpy as np
 from numba import float64, int64, types, from_dtype
 from popkin.utils import conditional_jitclass
-from popkin.constants import struct_dtype_binary
+from popkin.constants import struct_dtype_binary, struct_dtype_single
 from popkin.constants import day_per_year, sep_to_period, period_to_sep
 from popkin.stars.single_star import SingleStar
 from popkin.stars.mt_stability import MT_stability_MS
 from popkin.stars.sn_binary import post_supernova_orbit
 from popkin.config.controls_default import (
-    ini_spin_scheme, max_step, max_time, jit_enabled,
+    ini_spin_scheme, max_evolution_steps, max_evolution_time_myr, jit_enabled,
     ce_alpha, ce_allow_hg_survival, max_ns_mass,
     mass_transfer_eddington_factor, mass_accretion_model,
     wind_bhl_factor, wind_velocity_scale, wind_angular_momentum_efficiency,
@@ -54,6 +54,8 @@ spec = [
     ('ktype', int64[:, :]),                  # stellar types of post-collision merger products
     ('time', float64),                       # evolutionary time [unit: yr]
     ('step', int64),                         # current iteration number
+    ('max_evolution_time_myr', float64),
+    ('max_evolution_steps', int64),
     ('data', from_dtype(struct_dtype_binary)[:]),  # Array for storing properties at each timestep
     ('v_offset', float64[:]),                # barycenter velocity offset due to SN
     ('v1_offset', float64[:]),               # velocity offset of star 1 after system disruption
@@ -64,9 +66,23 @@ spec = [
 
 @conditional_jitclass(spec)
 class BinaryStar:
-    def __init__(self, star1, star2, ecc=0, sep=0, period=0, index=0):
+    def __init__(self, star1, star2, ecc=0, sep=0, period=0, index=0,
+                 max_evolution_time_myr=max_evolution_time_myr,
+                 max_evolution_steps=max_evolution_steps):
+        if not np.isfinite(max_evolution_time_myr) or max_evolution_time_myr <= 0:
+            raise ValueError('max_evolution_time_myr must be finite and positive')
+        if max_evolution_steps < 1:
+            raise ValueError('max_evolution_steps must be positive')
         self.star1 = star1
         self.star2 = star2
+        self.max_evolution_time_myr = max_evolution_time_myr
+        self.max_evolution_steps = max_evolution_steps
+        # Both components share the binary's limits, including after disruption.
+        for star in (self.star1, self.star2):
+            star.max_evolution_time_myr = max_evolution_time_myr
+            star.max_evolution_steps = max_evolution_steps
+            if len(star.data) < max_evolution_steps:
+                star.data = np.zeros(max_evolution_steps, dtype=struct_dtype_single)
         self.totalmass = star1.mass + star2.mass
         self.Z = star1.Z
         self.ecc = ecc
@@ -90,7 +106,7 @@ class BinaryStar:
         self.cal_radius_rochelobe()
         self.time = 0.
         self.step = 0
-        self.data = np.zeros(max_step, dtype=struct_dtype_binary)
+        self.data = np.zeros(max_evolution_steps, dtype=struct_dtype_binary)
         self.v_offset = np.full(3, np.nan)
         self.v1_offset = np.full(3, np.nan)
         self.v2_offset = np.full(3, np.nan)
@@ -103,11 +119,12 @@ class BinaryStar:
     #                                             Evolve the binary system.
     # ------------------------------------------------------------------------------------------------------------------
     def evolve(self):
-        while self.step < max_step:
+        end_time = self.max_evolution_time_myr * 1e6  # yr
+        while self.step < self.max_evolution_steps:
             # Check whether the binary has been disrupted; if so, evolve the two stars as single stars.
             # 检查双星是否瓦解, 瓦解则进入单星演化
             if self.state == 'disrupted':
-                if self.time < max_time * 1e6:
+                if self.time < end_time:
                     self.evolve_disrupted_system()
                     continue
                 else:
@@ -119,11 +136,9 @@ class BinaryStar:
             self.star1.update()
             self.star2.update()
 
-            # Check whether the binary evolves normally; 
-            # if an exceptional event such as a Type Ia SN occurs, evolve it as a disrupted system.
-            # 检查双星是否正常演化, 存在异常(Ia SN)则进入瓦解系统演化
-            if self.star1.event == 'Ia' or self.star2.event == 'Ia':
-                self.process_Ia_SN()
+            # Ia and PISN leave no remnant, so the binary orbit disappears.
+            if self.star1.event in {'Ia', 'PISN'} or self.star2.event in {'Ia', 'PISN'}:
+                self.process_massless_SN()
                 continue
 
             # Update orbital angular momentum, eccentricity, semi-major axis, period, and angular frequency.
@@ -137,7 +152,7 @@ class BinaryStar:
 
             # If a supernova occurs but the binary remains bound.
             # 若发生超新星爆炸, 同时双星系统没有瓦解
-            if self.star1.event in {'AIC', 'ECSN', 'CCSN'} or self.star2.event in {'AIC', 'ECSN', 'CCSN'}:
+            if self.star1.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'} or self.star2.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
                 # If mass transfer was still occurring before the supernova.
                 # 如果超新星爆炸前仍在向伴星转移物质
                 if self.state == 'semidetached':
@@ -182,8 +197,8 @@ class BinaryStar:
             # A Type Ia SN occurs when a He WD accretes helium-rich material up to 0.7 Msun,
             # or when a CO WD accretes more than 0.15 Msun of helium-rich material.
             # 当氦白矮星吸积富氦物质达到0.7M_sun、碳氧白矮星吸积超过0.15M_sun富氦物质，都会发生Ia SN
-            if self.star1.event == 'Ia' or self.star2.event == 'Ia':
-                self.process_Ia_SN()
+            if self.star1.event in {'Ia', 'PISN'} or self.star2.event in {'Ia', 'PISN'}:
+                self.process_massless_SN()
                 continue
             
             # If CE evolution leads to a merger because orbital energy cannot eject the envelope,
@@ -206,6 +221,8 @@ class BinaryStar:
             # 通过两颗恒星的当前阶段确定各自下一步的步长(yr)
             self.star1.timestep()
             self.star2.timestep()
+            self.star1.limit_mass_radius_change()
+            self.star2.limit_mass_radius_change()
 
             # Semidetached binary.
             # 半接双星
@@ -228,15 +245,12 @@ class BinaryStar:
                     self.star2.dt = min(self.star2.dt,
                                         0.005 * self.star2.mass / abs(self.star2.mdot_mt + self.star2.mdot_wind))
                     self.dt = min(2 * self.dt, self.star1.dt, self.star2.dt)
+                self.dt = min(self.dt, self.star1.dt, self.star2.dt)
             # Detached binary.
             # 分离双星
             else:
                 if self.step > 0 and self.data[self.step - 1]['state'] == b'semidetached':
                     self.event = 'RLOF end'
-                # For non-compact stars, limit mass loss to less than 1% and not more than the envelope mass.
-                # 对于非致密星, 限制质量损失(<1%)且不超过包层质量
-                self.star1.limit_mass_change()
-                self.star2.limit_mass_change()
                 # Limit orbital-angular-momentum change to less than 0.2%, and determine the next timestep
                 # together with the two stellar evolutionary timesteps.
                 # 限制轨道角动量变化(<0.2%), 同时根据另外两颗恒星的演化步长确定下一步步长
@@ -259,8 +273,8 @@ class BinaryStar:
 
             # Do not exceed the maximum evolution time.
             # 不超过最长演化时间
-            if self.time < max_time * 1e6:
-                self.dt = min(self.dt, max_time * 1e6 - self.time, ((self.time // 1e9) + 1) * 1e9 - self.time)
+            if self.time < end_time:
+                self.limit_timestep()
             # If the maximum evolution time has been reached, finish the evolution.
             # 如果达到最长演化时间, 结束演化
             else:
@@ -293,16 +307,30 @@ class BinaryStar:
     #                                        Update evolution time and stellar ages.
     #                                                  更新演化时间和恒星年龄
     # ------------------------------------------------------------------------------------------------------------------
+    def limit_timestep(self):
+        """Cap the next step at the next integer Gyr or the end of the track."""
+        boundary = min(self.max_evolution_time_myr * 1e6, ((self.time // 1e9) + 1) * 1e9)
+        self.dt = max(0., min(self.dt, boundary - self.time))
+        return boundary
+
+    def advance_clock(self, boundary):
+        if self.dt == boundary - self.time:
+            self.time = boundary  # Keep exact boundary timestamps after conversion to Myr.
+        else:
+            self.time += self.dt
+        self.star1.time = self.star2.time = self.time
+
     def update_time(self, use_min_timestep=False):
         # Use the minimum timestep after special events such as CE, merger, collision, or disruption.
         # 对于特殊事件(CE/merge/collision/disrupt)后的演化设置最小步长
         if use_min_timestep:
-            self.dt = 1.0
+            # Advance just enough to clear transient event flags. A 1 yr jump can
+            # skip most or all of the inspiral of a newly formed compact binary.
+            self.dt = 1e-6  # yr (about 31.6 s)
 
-        self.star1.dt = self.dt
-        self.star2.dt = self.dt
-        self.time = self.time + self.dt
-        self.star1.time = self.star2.time = self.time
+        boundary = self.limit_timestep()
+        self.star1.dt = self.star2.dt = self.dt
+        self.advance_clock(boundary)
         self.star1.age = self.star1.age + self.dt / 1e6
         self.star2.age = self.star2.age + self.dt / 1e6
 
@@ -322,7 +350,7 @@ class BinaryStar:
         # In some cases, such as disruption by a supernova at the final moment,
         # do not record the final system state repeatedly.
         # 在某些情况(最后一刻发生SN瓦解), 不再重复记录系统最终状态
-        if self.data[self.step - 1]['time'] >= max_time:
+        if self.data[self.step - 1]['time'] >= self.max_evolution_time_myr:
             end_step = self.step
         else:
             self.save()
@@ -337,6 +365,8 @@ class BinaryStar:
     #                                                    保存当前属性
     # ------------------------------------------------------------------------------------------------------------------
     def save(self):
+        if self.step >= self.max_evolution_steps:
+            raise RuntimeError('max_evolution_steps reached while recording a binary event')
         self.star1.save()
         self.star2.save()
         self.data[self.step]['time'] = self.time / 1e6
@@ -432,15 +462,17 @@ class BinaryStar:
         self.update_step()
 
     # ------------------------------------------------------------------------------------------------------------------
-    #                                          Handle Type Ia supernova disruption.
-    #                                                  处理 Ia SN 的情况
+    #                                   Handle complete disruption by Ia or PISN
     # ------------------------------------------------------------------------------------------------------------------
-    def process_Ia_SN(self):
+    def process_massless_SN(self):
         self.event = 'disrupt'
-        if self.star1.event == 'Ia':
-            self.supernova_in_binary(self.star1, self.star2)
-        else:
-            self.supernova_in_binary(self.star2, self.star1)
+        # Both components can be destroyed in the same timestep, leaving no survivor velocity to calculate.
+        if self.star1.type != 15 or self.star2.type != 15:
+            if self.star1.event in {'Ia', 'PISN'}:
+                self.supernova_in_binary(self.star1, self.star2)
+            else:
+                self.supernova_in_binary(self.star2, self.star1)
+        self.totalmass = self.star1.mass + self.star2.mass
         self.process_disrupted_system()
 
     # ------------------------------------------------------------------------------------------------------------------
@@ -454,24 +486,25 @@ class BinaryStar:
             self.star1.evolve(loop=False)
             self.star2.StellarProp()
             self.dt = self.star1.dt
-            self.star1.age = self.star1.age + self.dt / 1e6
         elif self.star1.type == 15 and self.star2.type != 15:
             self.star2.evolve(loop=False)
             self.star1.StellarProp()
             self.dt = self.star2.dt
-            self.star2.age = self.star2.age + self.dt / 1e6
         # Both stars survive, but the binary orbit has been disrupted.
         # 双星都存在只是轨道瓦解
         elif self.star1.type != 15 and self.star2.type != 15:
             self.star1.evolve(loop=False)
             self.star2.evolve(loop=False)
-            self.star1.dt = self.star2.dt = self.dt = min(self.star1.dt, self.star2.dt)
-            self.star1.age = self.star1.age + self.dt / 1e6
-            self.star2.age = self.star2.age + self.dt / 1e6
+            self.dt = min(self.star1.dt, self.star2.dt)
         # Neither component remains; this is rare and mainly possible for double-degenerate Type Ia SN models.
-        # 双星都消失了(通常不会发生, 除非是双简并模型Ia SN), 直接一步到位
         else:
-            self.dt = max_time * 1e6 - self.time
+            self.dt = self.max_evolution_time_myr * 1e6 - self.time
+
+        boundary = self.limit_timestep()
+        for star in (self.star1, self.star2):
+            if star.type != 15:
+                star.dt = self.dt
+                star.age += self.dt / 1e6
 
         # Add velocity offsets if kicks occurred.
         # 如果发生kick, 则添加速度偏移
@@ -485,7 +518,7 @@ class BinaryStar:
         # For stars that just underwent a supernova, set all mass-loss/transfer rates to zero to prevent further evolution.
         # 对于发生超新星爆炸的恒星, 将其质量变化率为零, 防止继续演化
         for star in [self.star1, self.star2]:
-            if star.event in {'AIC', 'ECSN', 'CCSN', 'Ia'}:
+            if star.event in {'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'}:
                 star.mdot = star.mdot_wind = star.mdot_wind_loss = star.mdot_wind_acc = star.mdot_mt = 0
 
         # Clear transient event and kick-velocity records.
@@ -499,7 +532,7 @@ class BinaryStar:
 
         # Advance the evolution time and stellar ages to the next step.
         # 更新下一步的演化时间和恒星年龄
-        self.star1.time = self.star2.time = self.time = self.time + self.dt
+        self.advance_clock(boundary)
 
         # Update the iteration counter.
         # 更新迭代次数
@@ -1166,7 +1199,7 @@ class BinaryStar:
 
         # Check whether the newly formed star immediately undergoes a supernova.
         # 检查新恒星是否发生超新星爆炸
-        if stars[i].event in {'AIC', 'ECSN', 'CCSN'}:
+        if stars[i].event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
             stars[i].SN_kick()
 
         stars[1 - i].type = 15
@@ -1299,9 +1332,9 @@ class BinaryStar:
 
             # If a supernova occurs after CE, apply the natal kick to the binary orbit.
             # 如果发生超新星爆炸, 考虑natal kick对轨道的影响
-            if self.star1.event in {'AIC', 'ECSN', 'CCSN'}:
+            if self.star1.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
                 self.star1.SN_kick()
-            if self.star2.event in {'AIC', 'ECSN', 'CCSN'}:
+            if self.star2.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
                 self.star2.SN_kick()
             self.check_SN()
 
@@ -1409,7 +1442,7 @@ class BinaryStar:
         stars[i].StellarCal()
         stars[i].StellarProp()
 
-        if stars[i].event in {'AIC', 'ECSN', 'CCSN'}:
+        if stars[i].event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
             stars[i].SN_kick()
 
         stars[1 - i].type = 15
@@ -1496,30 +1529,51 @@ class BinaryStar:
     #                                                 检查是否发生超新星爆炸
     # ------------------------------------------------------------------------------------------------------------------
     def check_SN(self):
+        if self.star1.event in {'Ia', 'PISN'} or self.star2.event in {'Ia', 'PISN'}:
+            self.process_massless_SN()
+            return
+
+        sn_events = {'AIC', 'ECSN', 'CCSN', 'PPISN'}
+        star1_explodes = self.star1.event in sn_events
+        star2_explodes = self.star2.event in sn_events
+
+        # If both stars explode in the same timestep, apply both mass changes
+        # and kicks together at one orbital phase.
+        if star1_explodes and star2_explodes:
+            self.supernova_in_binary(self.star1, self.star2, simultaneous=True)
         # Star 1 undergoes a supernova.
-        # 恒星1发生超新星爆炸
-        if self.star1.event in {'AIC', 'ECSN', 'CCSN'}:
+        elif star1_explodes:
             self.supernova_in_binary(self.star1, self.star2)
         # Star 2 undergoes a supernova.
-        # 恒星2发生超新星爆炸
-        elif self.star2.event in {'AIC', 'ECSN', 'CCSN'}:
+        elif star2_explodes:
             self.supernova_in_binary(self.star2, self.star1)
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                      Effect of supernovae on the binary orbit
     #                                                 超新星对双星轨道的影响
     # ------------------------------------------------------------------------------------------------------------------
-    def supernova_in_binary(self, star1, star2):
-        star1_mass_old = star1.data[self.step - 1]['mass']
+    def supernova_in_binary(self, star1, star2, simultaneous=False):
+        star1_mass_old = star1.mass_pre_sn
+        if not np.isfinite(star1_mass_old) or star1_mass_old <= 0:
+            star1_mass_old = star1.data[self.step - 1]['mass']
+
+        star2_mass_old = star2.mass
+        kick2 = None
+        if simultaneous:
+            star2_mass_old = star2.mass_pre_sn
+            if not np.isfinite(star2_mass_old) or star2_mass_old <= 0:
+                star2_mass_old = star2.data[self.step - 1]['mass']
+            kick2 = star2.v_kick
 
         result = post_supernova_orbit(
             a=self.sep,
             ecc=self.ecc,
             m1_pre=star1_mass_old,
-            m2_pre=star2.mass,
+            m2_pre=star2_mass_old,
             m1_post=star1.mass,
             m2_post=star2.mass,
-            kick=star1.v_kick
+            kick=star1.v_kick,
+            kick2=kick2,
         )
 
         state, a, ecc, h_orbit, closest_approach, vc_offset, v1_runaway, v2_runaway, radial_motion = result
@@ -1529,6 +1583,10 @@ class BinaryStar:
             self.jorb = h_orbit
             self.sep = a
             self.ecc = ecc
+            self.totalmass = star1.mass + star2.mass
+            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5
+            self.omega = 2 * np.pi / self.period
+            self.cal_radius_rochelobe()
             # Record the velocity of the new post-SN binary in the pre-SN center-of-mass frame.
             # The +x direction is defined from the companion toward the exploding star.
             # 记录爆炸后新系统在爆炸前质心静止系内的速度矢量 (伴星指向爆炸星为+x轴)
@@ -1539,19 +1597,18 @@ class BinaryStar:
             self.event = 'disrupt'
             # Record the runaway velocities after binary disruption.
             # 记录双星瓦解后的逃逸速度
-            if self.star1.event in {'AIC', 'ECSN', 'CCSN'}:
+            if self.star1.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
                 self.v1_offset = v1_runaway
                 self.v2_offset = v2_runaway
             else:
                 self.v2_offset = v1_runaway
                 self.v1_offset = v2_runaway
             self.process_disrupted_system()
-        # The orbit disappears, e.g. after a Type Ia SN.
-        # 轨道消失(Ia SN)
+        # Ia or PISN: no binary orbit remains.
         else:
             # Record the runaway velocity of the surviving companion.
             # 记录伴星逃逸速度
-            if self.star1.event == 'Ia':
+            if self.star1.event in {'Ia', 'PISN'}:
                 self.v2_offset = v2_runaway
             else:
                 self.v1_offset = v2_runaway

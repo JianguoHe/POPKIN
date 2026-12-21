@@ -53,7 +53,7 @@ gravitational-wave sources, and related survey predictions.
 
 The architecture of POPKIN is shown below:
 
-![POPKIN structure](/POPKIN_structure.png)
+![POPKIN structure](POPKIN_structure.png)
 
 POPKIN is organized around four connected layers.
 
@@ -70,8 +70,9 @@ POPKIN is organized around four connected layers.
    for compact lenses.
 
 The current framework treats non-single stellar systems as binaries. Multiple
-systems, star clusters, time-dependent Galactic potentials, and more detailed
-survey models are planned extension points.
+systems and star clusters remain planned extensions. The Milky Way model
+already supports an optional evolving axisymmetric background; more detailed
+survey models are future extensions.
 
 
 ## ⚡ Main Features
@@ -109,6 +110,52 @@ survey models are planned extension points.
   disruption change a system's velocity state.
 - Present-day Galactocentric and sky-coordinate outputs for synthetic sources.
 
+To use the v1 evolving Milky Way reference for a population run, set the
+following in `inlist.py`:
+
+```python
+enable_orbital_integration = True
+enable_evolving_background = True  # False by default
+enable_smbh = False           # Set True to include Sgr A*
+enable_galactic_bar = True     # False by default
+enable_galactic_spiral = True  # False by default
+```
+
+The default early disk mass and halo amplitude are 45% and 65% of their
+present values at 12 Gyr lookback. The default qDF vertical velocity scales
+were selected against present-day disk heights with the evolving model;
+the youngest low-alpha window is unchanged. See the
+[calibration and reproduction notes](tests/test_galaxies/Milky_Way_Time_Dependent_Model.md).
+
+Overrides fill in only the specified keys. See `milky_way_disk_qdf_parameters`,
+`milky_way_evolving_background_parameters`, `milky_way_bar_parameters`, and
+`milky_way_spiral_parameters` in `controls_default.py`.
+The evolving background grows the disk and halo, shifts the disk from compact to
+extended, and recovers `MWPotential2014` today. If enabled, the disk qDF, its
+circular angular momentum curve and its guiding-radius weights use the smooth
+axisymmetric field frozen at the midpoint of each qDF age window. The birth
+radius targets and tabulated MDFs are retained. In both static and evolving
+models, sampler preparation fits the copula correlation once per qDF age
+window to match the adopted gradient where attainable, using the calibrated
+radial CDF and the full MDF before any metallicity cut. The youngest low-alpha
+window uses a separate analytic model. The population drivers integrate in the
+continuous field, with each representative orbit starting at the older edge
+of its one-Gyr birth window.
+When background evolution is disabled, disk birth sampling uses `MWPotential2014`.
+
+Bar, spiral and Sgr A* terms affect only orbit integration. The separate central
+birth tracer still uses `MWPotential2014`. Circular and escape speeds reported
+along the orbit use the present-day axisymmetric reference, including Sgr A*
+if `enable_smbh` is on. Time-dependent orbit integration requires `galpy` with
+its C extension (tested with 1.12.1).
+
+The separate old central birth tracer is controlled by
+`milky_way_bulge_transfer_fraction` (default `0.5`): it takes that fraction of
+all high-alpha mass formed at 12–13 Gyr. Tracer births keep
+their age and chemical sequence and receive lowered-isothermal positions and
+velocities within their original annulus. Each annulus must supply its share of
+the tracer mass. Setting the fraction to `0.0` disables the separate tracer.
+
 ### 🔭 Observable Modules
 
 - Compact-binary GW SNR estimates, currently configured for LISA-style
@@ -141,7 +188,8 @@ git clone https://github.com/JianguoHe/POPKIN.git POPKIN
 Check the [latest stable release](https://github.com/JianguoHe/POPKIN/releases/latest)
 for the current version tag and replace `v1.0.0` above if needed.
 
-After cloning either version, create and activate the Conda environment:
+After cloning, create and activate the Conda environment with the runtime
+and build prerequisites:
 
 ```bash
 cd POPKIN
@@ -149,11 +197,29 @@ conda env create -f environment.yml
 conda activate popkin
 ```
 
-Install `galpy`, which is required by POPKIN's Galactic kinematics module:
+Install [Agama](https://github.com/GalacticDynamics-Oxford/Agama) and then POPKIN
+from the repository root in the activated Conda environment. Building Agama
+requires a C++ compiler and `make` (Xcode Command Line Tools on macOS or
+`build-essential` on Debian/Ubuntu).
+
+```bash
+# Install Agama from source.
+CFLAGS="-I${CONDA_PREFIX}/include ${CFLAGS:-}" \
+LDFLAGS="-L${CONDA_PREFIX}/lib -Wl,-rpath,${CONDA_PREFIX}/lib ${LDFLAGS:-}" \
+MAKEFLAGS=-j1 \
+python -m pip install --no-build-isolation --config-settings=--build-option=--yes \
+    https://github.com/GalacticDynamics-Oxford/Agama/archive/refs/heads/master.zip
+
+# Install POPKIN from this checkout.
+python -m pip install -e .
+```
+
+Install [galpy](https://docs.galpy.org/en/stable/), which is required for
+Galactic kinematics:
 
 ```bash
 # macOS
-conda install -c conda-forge gsl galpy
+conda install -c conda-forge galpy
 
 # Linux
 python -m pip install --only-binary galpy galpy
@@ -162,13 +228,25 @@ python -m pip install --only-binary galpy galpy
 Verify the installation:
 
 ```bash
-python -c "import popkin; print(popkin.__version__)"
+python -c "import agama, galpy, popkin; assert callable(agama.sampleNdim); print(popkin.__version__)"
 ```
 
 ### Optional Dependencies
 
+Matplotlib is only needed for the publication and diagnostic figure scripts,
+not for population synthesis itself. Install it with:
+
+```bash
+python -m pip install -e ".[plots]"
+```
+
+Synthetic photometry uses `pyphot`; install it with
+`python -m pip install -e ".[photometry]"` when needed.
+
 The experimental `gala`-based orbit module is kept in the source tree for users
 who want to test it, but the default orbit integration path uses `galpy`.
+Install that optional module's dependency with
+`python -m pip install -e ".[dev]"`.
 
 ## 📖 Quick Start
 
@@ -211,6 +289,7 @@ through local configuration files.
 
 - selected program (`sse`, `bse`, `popsin`, or `popbin`);
 - metallicity model;
+- initial mass function, binary system fraction, and initial binary distributions;
 - multiprocessing and JIT options;
 - Galactic orbit integration and gravitational-wave SNR switches;
 - common-envelope, mass-transfer, stellar-wind, magnetic-braking, and
@@ -272,10 +351,113 @@ binary_track = binary.data
 
 Use `program = "popsin"` or `program = "popbin"` in `inlist.py`.
 
+Both programs default to `binary_fraction = "offner2023"`. This is POPKIN's
+fit to the total multiplicity fractions in Table 1 of Offner et al. (2023).
+Systems with companions are represented as binaries. The fit extrapolates
+above the highest mass bin, which ends at 50 solar masses. Set
+`binary_fraction = "haaften2013"` to reproduce the previous prescription, or
+use a number in `[0, 1]` for a constant fraction.
+
 `popsin` evolves a one-dimensional grid of single-star initial masses.
-`popbin` evolves a multi-dimensional binary initial-parameter grid. For each
-metallicity, POPKIN applies the configured source-selection criteria, writes
-batch outputs asynchronously, and merges the final catalogue.
+`popbin` evolves a multi-dimensional binary initial-parameter grid. POPKIN
+applies the configured source-selection criteria, writes batch outputs
+asynchronously, and merges a final catalogue for each run.
+
+Set `binary_mass_ratio_scheme`, `binary_ecc_scheme`, and `binary_orbit_scheme`
+in `inlist.py` alongside the IMF and binary fraction. These choose the underlying
+population distributions. In `inlist_popbin.py`, set the grid size and the ranges
+to sample: `m1_range`, `m2_range`, and either `log10_P_range` for `sana2012` or
+`sep_range` for `hurley2002`. An existing `inlist_popbin.py` that still sets a
+scheme takes precedence over `inlist.py`; remove the old assignment when moving it.
+
+Population synthesis reads `metallicity_range_for_pop[population_environment]`.
+With no environment (`None`), it runs the full initial-parameter grid at each
+listed metallicity (by default `0.01`, `0.02`, and `0.03`). The `"cosmos"` entry requires a `(Z_min, Z_max)` tuple and samples a
+continuous metallicity distribution. The `None` entry accepts a scalar or a
+list for fixed or separate evolution runs. An omitted environment entry falls
+back to its configured `metallicity_range_for_pop` default.
+
+The Milky Way requires a continuous `(Z_min, Z_max)` interval and defaults
+to `(0.0001, 0.06)`. For a narrower sample, set, for example,
+`metallicity_range_for_pop = {"milky_way": (0.002, 0.003)}`.
+Milky Way and cosmic POPSIN and POPBIN catalogues record `Z_birth` (the sampled birth
+metallicity) and `Z` (the metallicity used in evolution, clipped to the
+stellar fit range of 0.0001–0.03).
+
+For Milky Way POPBIN, set `enable_gw_snr = True` in `inlist.py` to calculate
+compact-binary SNRs through LEGWORK. This setting replaces `calculate_gw_snr`.
+The default (LISA, four years, Robson et al. foreground) is unchanged. For a
+six-year run without the foreground, use
+`gw_snr_parameters = {"t_obs_yr": 6.0, "confusion_noise": None}`. See the GW
+configuration block in `controls_default.py` for other LEGWORK options.
+
+In Milky Way POPSIN and POPBIN, each system gets one birth component, age window,
+metallicity, and initial phase-space point before evolution. The component
+and window are drawn in proportion to the stellar mass formed within the
+requested metallicity interval. Within that window, the sampler draws metallicity
+and birth radius from their joint distribution. For the low-alpha disk at
+0–1 Gyr, [M/H] at a fixed birth radius has a Gaussian scatter of 0.05 dex.
+Its mean is zero at 8 kpc and decreases outward by 0.04 dex per kpc. Older disk windows use
+a Gaussian copula. The calibrated qDF supplies each disk's phase space at
+the sampled radius, and the bulge uses its own tracer distribution.
+Each system has one Galactic orbit history. Both drivers count forward steps
+only in the assigned one-Gyr window `[tau_min, tau_max)`. `dt` remains the
+original step duration in Myr, so `num = rate * dt * 1e6`.
+The default Galactic output also records `tau_min` and `tau_max` in Gyr.
+`max_evolution_time_myr` must cover the oldest birth window with mass in the
+chosen metallicity interval.
+
+POPSIN uses the IMF weight multiplied by the single-star fraction. A star
+that is completely disrupted contributes no present-day count, but an
+explicitly selected transient can still be recorded in the track.
+
+For stellar evolution, POPSIN and POPBIN in every population environment
+limit the input to the fixed range `0.0001` to `0.03` supported by the
+BSE-style fits.
+Birth metallicities outside this range use the nearest boundary as an
+approximation for the entire evolution track. The output column `Z` records
+the value used for evolution. These limits do not affect standalone SSE/BSE
+runs.
+
+For standalone Galactic birth samples, `MilkyWay()` also defaults to
+enrichment. You can choose a different range at construction, then prepare
+the sampler once:
+
+```python
+from popkin.galaxies import MilkyWay
+
+mw = MilkyWay(Z=(0.002, 0.003))
+mw.prepare_birth_sampler()
+sampled = mw.generate_star(tau=[3.5, 8.5], rng=42)
+specified = mw.generate_star(tau=[3.5, 8.5], Z=0.0025, rng=42)
+```
+
+In `prepare_birth_sampler()`, `bulge_spatial_grid=(48, 48)` sets the base
+resolution of the bulge density table in radius and height. For the disk,
+Agama evaluates the calibrated qDF at each system's actual birth radius and
+samples height and velocity there. For each low-alpha disk model, radial
+calibration starts with 50,000 global qDF samples; for each high-alpha model,
+it starts with 100,000. It doubles the draw size if the total mass or radial
+coverage check fails. The accepted batch supplies both the guiding-radius
+weight fit and the weighted radial CDF.
+
+A pair sets the allowed enrichment interval. If `generate_star` receives no
+`Z`, it draws a metallicity and the corresponding conditional birth radius. An
+explicit `Z` conditions the component and radius draw on that value; the model
+does not invert a deterministic age-radius-metallicity relation. A requested
+age/metallicity combination with no support in the adopted MDF has
+`valid=False`. The construction argument `MilkyWay(Z=...)` must be a tuple;
+`generate_star(tau=..., Z=...)` can still condition on one specific birth
+metallicity.
+
+For developers, `galaxy.py` exposes the Milky Way model, and `component.py`
+contains its star-formation histories. `birth_sampling.py` connects the age
+windows, chemistry, and phase-space draws. `agama_sampling.py` calibrates the
+disk qDFs and samples their conditional phase space. `bulge_sampling.py` handles the bulge. Their metallicity
+and radial distributions are defined in `birth_chemistry.py` and
+`birth_radial.py`. The evolving axisymmetric background can define disk birth
+qDFs when enabled; bar and spiral terms affect only post-birth orbit
+integration. ISM properties are configured separately.
 
 Population-synthesis runs are best launched from the workspace:
 
@@ -311,6 +493,13 @@ inlist file. `parquet` is the default and is recommended for large catalogues
 because it is compact and fast to read, while `csv` is mainly useful for small,
 human-readable outputs. Single-track `sse` and `bse` runs write CSV evolution
 tracks.
+
+The target's `filename` in `target_popsin` or `target_popbin` sets the base
+name. Both Milky Way modes use this name without a metallicity suffix (e.g.
+`BH.parquet`). Runs without an environment and `cosmos` runs add a suffix
+for each metallicity (e.g. `BH_Z002.parquet` for `Z=0.02`). To keep separate
+Milky Way runs in the same output directory, give their targets different
+base names.
 
 ## 🏗️ Project Structure
 
@@ -372,14 +561,17 @@ source-selection criteria to keep outputs manageable.
 
 ## 🧪 Testing and Validation
 
-The repository currently includes development and validation scripts under
-`tests/`. These scripts are mainly used to check individual physics modules,
-galaxy-model utilities, orbit integration, and plotting diagnostics during
-development.
+Run the automated regression tests from the repository root with:
 
-They are not yet organized as a complete automated `pytest` test suite. Users
-who wish to run them should inspect each script first, since some scripts may
-generate figures, write diagnostic files, or require optional dependencies.
+```bash
+OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m unittest -v tests/*/test_*.py
+```
+
+The Milky Way birth-integration tests need Agama and galpy and skip when either
+is unavailable. Figure-generation and calibration scripts are run separately;
+they may need the optional plotting dependency and may write figures or
+diagnostic files. See [`tests/README.md`](tests/README.md) and the
+[Milky Way figure guide](tests/test_galaxies/README.md).
 
 ## 📝 Citation
 

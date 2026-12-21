@@ -3,11 +3,11 @@
 # The Galactic Center supermassive black hole is disabled by default and can be enabled by configuration.
 
 import numpy as np
-import astropy.units as u
 from typing import Literal
 from galpy.orbit import Orbit
-from galpy.util import conversion
-from galpy.potential import MWPotential2014, KeplerPotential
+from galpy.potential import evaluatePotentials
+from popkin.config.controls_default import milky_way_spiral_parameters
+from popkin.galaxies.MW.potential import RO_KPC, TIME_UNIT_GYR, VO_KMS, galactic_orbit_potentials
 from popkin.utils import rotate_velocity_offset_to_galactocentric
 
 
@@ -19,24 +19,46 @@ class OrbitIntegrator:
             data: np.ndarray,
             obj_type: Literal['single', 'binary'],
             info_orbit: dict,
-            include_GC_SMBH: bool = False,
             base_seed: int = 42,
+            *,
+            enable_smbh: bool = False,
+            enable_bar: bool = False,
+            enable_spiral: bool = False,
+            enable_evolving_background: bool = False,
+            bar_parameters: dict | None = None,
+            spiral_parameters: dict | None = None,
+            evolving_background_parameters: dict | None = None,
+            birth_lookback_gyr: float | None = None,
     ):
         self.data = data
         self.obj_type = obj_type
         self.info_orbit = info_orbit
         self.base_columns = sum(self.info_orbit.values(), [])
         self.integration_indices = self._get_integration_indices()
-        self._set_galactic_potential(include_GC_SMBH)
+        # Use the axisymmetric orbit reference for velocity diagnostics.
+        self.background, self.gp = galactic_orbit_potentials(
+            enable_smbh=enable_smbh, enable_bar=enable_bar, enable_spiral=enable_spiral,
+            enable_evolving_background=enable_evolving_background,
+            bar_parameters=bar_parameters, spiral_parameters=spiral_parameters,
+            evolving_background_parameters=evolving_background_parameters,
+        )
+        self._time_dependent = bool(enable_evolving_background or enable_bar or enable_spiral)
+        self._no_spiral = None
+        if enable_spiral:
+            _, self._no_spiral = galactic_orbit_potentials(
+                enable_smbh=enable_smbh, enable_bar=enable_bar,
+                enable_evolving_background=enable_evolving_background,
+                bar_parameters=bar_parameters, evolving_background_parameters=evolving_background_parameters,
+            )
+            h = (spiral_parameters or {}).get("vertical_scale_kpc", milky_way_spiral_parameters["vertical_scale_kpc"])
+            self._spiral_height = 256. * h / RO_KPC
+            self._spiral_binding_limit = evaluatePotentials(self.background, 0., self._spiral_height, use_physical=False)
+        if birth_lookback_gyr is not None and (not np.isfinite(birth_lookback_gyr) or birth_lookback_gyr < 0.):
+            raise ValueError("birth_lookback_gyr must be nonnegative and finite")
+        self.birth_lookback_gyr = birth_lookback_gyr
+        self._clock_origin_myr = 0.
         self._set_orbit_data()
         self.base_seed = base_seed
-
-    def _set_galactic_potential(self, include_GC_SMBH: bool):
-        """Initialize the Galactic potential."""
-        if include_GC_SMBH:
-            self.gp = MWPotential2014 + KeplerPotential(amp=4 * 10**6.0 / conversion.mass_in_msol(220.0,8.0))
-        else:
-            self.gp = MWPotential2014
 
     def _set_orbit_data(self):
         """Initialize orbit output arrays."""
@@ -71,6 +93,55 @@ class OrbitIntegrator:
             dtype=[(col, 'f8') for col in cols_v_pec_i]
         )
 
+    @staticmethod
+    def _run_segment(orbit, times, potential):
+        orbit.integrate(times, pot=potential, method='dop853_c', progressbar=False)
+        return orbit.getOrbit()
+
+    def _integrate_galactic_segment(self, orbit, times_myr):
+        """Return the orbit at each requested Galactic clock time (Myr)."""
+        times = times_myr / (1e3 * TIME_UNIT_GYR)
+        if self._no_spiral is None:
+            return self._run_segment(orbit, times, self.gp)
+
+        # The native spiral R force uses log(sech(K*z/B)). Its intermediate
+        # cosh can overflow on long, kicked escape trajectories even when the
+        # physical force is negligible. |K*z/B| is bounded by |z|/H. Use the
+        # unmodified C integration for short segments and tightly bound orbits.
+        radius, vr, vt, z, vz, phi = orbit.vxvv[0]
+        speed = np.linalg.norm((vr, vt, vz))
+        limit = self._spiral_height
+        energy = .5 * speed**2 + evaluatePotentials(
+            self._no_spiral, radius, z, phi=phi, t=times[0], use_physical=False)
+        if abs(z) < limit and (energy < self._spiral_binding_limit - .25
+                              or abs(z) + 6. * max(1., speed) * (times[-1] - times[0]) < 2. * limit):
+            return self._run_segment(orbit, times, self.gp)
+
+        # Recheck both departures and returns for weakly bound or unbound
+        # trajectories. Guard steps are shorter than the time to traverse the
+        # buffer, also allowing room for the C solver's internal overshoot.
+        states = np.empty((len(times), 6))
+        states[0] = orbit.vxvv[0]
+        left, first = times[0], 1
+        while first < len(times):
+            phase = orbit.vxvv[0]
+            speed = np.linalg.norm(phase[[1, 2, 4]])
+            stop = min(times[-1], left + .25 * limit / max(3., 2. * speed))
+            if stop <= left:
+                raise ValueError('Cannot resolve a guarded Galactic orbit step')
+            last = np.searchsorted(times, stop, side='right')
+            grid = np.concatenate(([left], times[first:last]))
+            if grid[-1] < stop:
+                grid = np.append(grid, stop)
+            potential = self.gp if abs(phase[3]) < limit else self._no_spiral
+            segment = self._run_segment(orbit, grid, potential)
+            if not np.isfinite(segment[-1]).all():
+                raise ValueError("Nonfinite phase space in Galactic orbit integration")
+            states[first:last] = segment[1:1 + last - first]
+            orbit = Orbit(segment[-1], ro=RO_KPC, vo=VO_KMS)
+            left, first = stop, last
+        return states
+
     def _get_integration_indices(self):
         """Return indices where orbit integration should be evaluated."""
         evol_time = self.data['time']
@@ -89,42 +160,69 @@ class OrbitIntegrator:
         return indices
 
     # @timer
-    def integrate(self):
-        """Integrate the orbit once per 1 Gyr segment."""
-        for i in range(len(self.integration_indices) - 1):
-            start = self.integration_indices[i]
-            end = self.integration_indices[i + 1]
-            # Skip invalid sources.
-            if not self.data['origin'][start]:
+    def integrate(self, *, single_birth: bool = False):
+        """Integrate from one birth, or restart at each Gyr for reused tracks."""
+        segments = ([(0, len(self.data))] if single_birth and len(self.data) else
+                    list(zip(self.integration_indices[:-1], self.integration_indices[1:])))
+        if self._time_dependent and not single_birth and self.obj_type == 'binary':
+            raise ValueError("Use single_birth=True for a binary in a time-dependent potential")
+        if self._time_dependent and single_birth and self.birth_lookback_gyr is None:
+            raise ValueError("A time-dependent single birth requires birth_lookback_gyr")
+        reuse_single = self.obj_type == 'single' and not single_birth
+        if reuse_single:
+            # A phase-space draw represents the 1 Gyr segment, but its orbit
+            # still starts at stellar age zero and includes every earlier kick.
+            segments = [(start, end + (end == len(self.data) - 1)) for start, end in segments]
+            if len(self.data) == 1:
+                segments = [(0, 1)]
+        for start, end in segments:
+            valid_rows = np.flatnonzero(self.data['origin'][start:end]) + start
+            if not valid_rows.size or (not reuse_single and self.data['origin'][start] == ''):
                 continue
-            # Use one birth position for each 1 Gyr segment.
+            ref = valid_rows[0] if reuse_single else start
+            end_age_index = min(end, len(self.data) - 1)
+            if self._time_dependent:
+                if single_birth:
+                    if self.data['time'][-1] - self.data['time'][0] > 1000. * self.birth_lookback_gyr + 1e-8:
+                        raise ValueError("Evolution extends beyond the present for this birth_lookback_gyr")
+                    self._clock_origin_myr = self.data['time'][0] + 1000. * self.birth_lookback_gyr
+                else:
+                    self._clock_origin_myr = self.data['time'][end_age_index]
+            # Keep the reported origins and coordinates consistent with the
+            # birth phase space used for the integrated rows.
             ini_pos_cols = ['ini_x', 'ini_y', 'ini_z', 'ini_rho', 'ini_phi', 'ini_dist']
-            for col in ini_pos_cols:
-                self.data[col][start:end] = self.data[col][start]
+            ini_vel_cols = ['ini_vR', 'ini_vT', 'ini_vz']
+            missing_velocities = set(ini_vel_cols) - set(self.data.dtype.names)
+            if missing_velocities:
+                raise ValueError(
+                    "Orbit integration requires Agama birth velocities; missing columns: "
+                    f"{sorted(missing_velocities)}"
+                )
+            for col in ['origin', *ini_pos_cols, *ini_vel_cols]:
+                self.data[col][valid_rows] = self.data[col][ref]
             # Initial Orbit instance.
-            ini_R = self.data['ini_rho'][start] / 8
-            ini_z = self.data['ini_z'][start] / 8
-            ini_phi = self.data['ini_phi'][start]
-            ini_vR = np.random.normal(0, 10) / 220
-            ini_vz = np.random.normal(0, 10) / 220
-            ini_vT = np.random.normal(0, 10) / 220 + self.gp.vcirc(R=ini_R)
+            ini_R = self.data['ini_rho'][ref] / 8
+            ini_z = self.data['ini_z'][ref] / 8
+            ini_phi = self.data['ini_phi'][ref]
+            ini_vR, ini_vT, ini_vz = (self.data[col][ref] / 220 for col in ini_vel_cols)
 
             ini_o = Orbit([ini_R, ini_vR, ini_vT, ini_z, ini_vz, ini_phi], ro=8., vo=220.)
 
             # Orbit integration.
             if self.obj_type == 'binary':
-                self.integrate_binary(ini_o)
+                self.integrate_binary(ini_o, single_birth=single_birth)
                 if 'v_pec_i' in self.base_columns:
                     for col in ['v_pec_i', 'star1_v_pec_i', 'star2_v_pec_i']:
                         self.orbit_data[col][start:end] = self.orbit_v_pec_i[col][start:end]
             else:
-                self.integrate_segments(ini_o, integration_target='single')
+                self.integrate_segments(ini_o, integration_target='single',
+                                        track_end=end_age_index if reuse_single else None)
                 if 'v_pec_i' in self.base_columns:
-                    self.orbit_data['v_pec_i'][start:end] = self.orbit_v_pec_i['v_pec_i'][start:end]
+                    self.orbit_data['v_pec_i'][valid_rows] = self.orbit_v_pec_i['v_pec_i'][valid_rows]
 
             # Store base position/velocity coordinates.
             for col in list(self.orbit_pos_vel.dtype.names):
-                self.orbit_pos_vel[col][start:end] = self.orbit_pos_vel_temp[col][start:end]
+                self.orbit_pos_vel[col][valid_rows] = self.orbit_pos_vel_temp[col][valid_rows]
 
         # Compute derived orbit attributes after integration.
         mask = ~np.isnan(self.orbit_pos_vel['R'])
@@ -137,7 +235,7 @@ class OrbitIntegrator:
                 self.orbit_pos_vel['vz'][mask],
                 self.orbit_pos_vel['phi'][mask],
             ], ro=8., vo=220.)
-            analyzer = OrbitAnalyzer(o, self.info_orbit, self.gp)
+            analyzer = OrbitAnalyzer(o, self.info_orbit, self.background)
             for col in self.base_columns:
                 if col == 'v_pec_i':
                     continue
@@ -156,7 +254,7 @@ class OrbitIntegrator:
                         self.orbit_pos_vel[f'{prefix}vz'][mask],
                         self.orbit_pos_vel[f'{prefix}phi'][mask],
                     ], ro=8., vo=220.)
-                    analyzer = OrbitAnalyzer(o, self.info_orbit, self.gp)
+                    analyzer = OrbitAnalyzer(o, self.info_orbit, self.background)
                     for col in self.base_columns:
                         if col == 'v_pec_i':
                             continue
@@ -165,7 +263,8 @@ class OrbitIntegrator:
     # @timer
     def integrate_binary(
             self,
-            ini_o: Orbit
+            ini_o: Orbit,
+            *, single_birth: bool = False,
     ) -> None:
         """Integrate a binary-system orbit."""
 
@@ -189,11 +288,13 @@ class OrbitIntegrator:
                 )
         # Binary starts bound and later becomes disrupted or merged.
         else:
-            # First integrate the bound phase.
-            o = self.integrate_segments(ini_o=ini_o, integration_target='binary')
+            # Evolve the center of mass up to the disruption time, including
+            # any gap between the last bound output and the disruption row.
+            mask = ~self.data['bound']
+            disruption_time = self.data['time'][mask][0] if single_birth else None
+            o = self.integrate_segments(ini_o=ini_o, integration_target='binary', end_at=disruption_time)
 
             # Then integrate the disrupted components.
-            mask = ~self.data['bound']
             random_seed = self.base_seed * 1_000_000 + np.where(mask)[0][0]
             if self.data['type1'][mask][0] != 'massless':
                 offset = np.array([
@@ -218,7 +319,8 @@ class OrbitIntegrator:
     def integrate_segments(
             self,
             ini_o: Orbit,
-            integration_target: str
+            integration_target: str,
+            *, end_at: float | None = None, track_end: int | None = None,
     ) -> Orbit:
         """Integrate one or more orbit segments."""
         # Initial orbit.
@@ -245,6 +347,9 @@ class OrbitIntegrator:
             raise ValueError(
                 "Unsupported integration_target. Expected one of: 'binary', 'star1', 'star2', 'single'."
             )
+
+        if track_end is not None:
+            mask[track_end + 1:] = False
 
         # Locate rows with a velocity offset.
         filtered_data = self.data[mask]
@@ -274,36 +379,27 @@ class OrbitIntegrator:
         filtered_indices = np.where(mask)[0]
         for integrate_start, integrate_end in time_segments:
             orig_idx = filtered_indices[integrate_start:integrate_end + 1]
-            ts = self.data['time'][orig_idx] * u.Myr
-            # start = time.time()
-            o.integrate(ts, pot=self.gp, method='dop853_c')
-            # end = time.time()
-            # print(o.vxvv)
-            # print(ts)
-            # print(f"integrate_segment_{integration_target} elapsed: {(end - start) * 1000:.2f} ms")
-            # Temporarily store intermediate states.
-            self.orbit_pos_vel_temp[f'{orbit_cols_prefix}R'][orig_idx] = o.R(ts) / 8
-            self.orbit_pos_vel_temp[f'{orbit_cols_prefix}z'][orig_idx] = o.z(ts) / 8
-            self.orbit_pos_vel_temp[f'{orbit_cols_prefix}phi'][orig_idx] = o.phi(ts)
-            self.orbit_pos_vel_temp[f'{orbit_cols_prefix}vR'][orig_idx] = o.vR(ts) / 220
-            self.orbit_pos_vel_temp[f'{orbit_cols_prefix}vz'][orig_idx] = o.vz(ts) / 220
-            self.orbit_pos_vel_temp[f'{orbit_cols_prefix}vT'][orig_idx] = o.vT(ts) / 220
+            times = self.data['time'][orig_idx]
+            # A kick at the last saved age can leave a one-row segment.
+            # Galpy needs at least two distinct times for integration.
+            if times[-1] > times[0]:
+                unique_times, inverse = np.unique(times, return_inverse=True)
+                state = self._integrate_galactic_segment(o, unique_times - self._clock_origin_myr)[inverse]
+            else:
+                state = np.broadcast_to(o.vxvv[0], (len(orig_idx), 6))
+            for column, values in zip(('R', 'vR', 'vT', 'z', 'vz', 'phi'), state.T, strict=True):
+                self.orbit_pos_vel_temp[f'{orbit_cols_prefix}{column}'][orig_idx] = values
 
-            # Current orbit position
-            last_time = ts[-1]
-            last_R = o.R(t=last_time) / 8
-            last_z = o.z(t=last_time) / 8
-            last_phi = o.phi(t=last_time)
+            last_R, last_vR, last_vT, last_z, last_vz, last_phi = state[-1]
 
             # Rotate the pre-SN center-of-mass-frame offset into the local (vR, vT, vz) basis.
             random_seed = self.base_seed * 1_000_000 + filtered_indices[integrate_end]
             offset = np.array([filtered_data[col][integrate_end] for col in check_columns])
             v_off = rotate_velocity_offset_to_galactocentric(v_offset=offset, random_seed=random_seed) / 220
 
-            # Current orbit velocity.
-            last_vR = o.vR(t=last_time) / 220 + v_off[0]
-            last_vT = o.vT(t=last_time) / 220 + v_off[1]
-            last_vz = o.vz(t=last_time) / 220 + v_off[2]
+            last_vR += v_off[0]
+            last_vT += v_off[1]
+            last_vz += v_off[2]
 
             # Update Orbit state.
             o = Orbit([last_R, last_vR, last_vT, last_z, last_vz, last_phi], ro=8., vo=220.)
@@ -316,7 +412,7 @@ class OrbitIntegrator:
             vz = self.orbit_pos_vel_temp[f'{orbit_cols_prefix}vz'][filtered_indices]
             vT = self.orbit_pos_vel_temp[f'{orbit_cols_prefix}vT'][filtered_indices]
 
-            v_circ = self.gp.vcirc(R=R)
+            v_circ = self.background.vcirc(R=R, use_physical=False)
 
             v_pec = np.sqrt(vR ** 2 + vz ** 2 + (vT - v_circ) ** 2) * 220
 
@@ -337,6 +433,11 @@ class OrbitIntegrator:
             self.orbit_v_pec_i[f'{orbit_cols_prefix}v_pec_i'][filtered_indices] = v_pec_i
 
 
+        if end_at is not None and end_at > filtered_data['time'][-1]:
+            times = np.array([filtered_data['time'][-1], end_at]) - self._clock_origin_myr
+            state = self._integrate_galactic_segment(o, times)[-1]
+            o = Orbit(state, ro=RO_KPC, vo=VO_KMS)
+
         # Return the final phase-space state.
         return o
 
@@ -352,7 +453,7 @@ class OrbitAnalyzer:
     info_orbit : dict
         Position/velocity attributes to extract.
     gp : Galpy object
-        Galactic potential.
+        Axisymmetric orbit reference used for velocity diagnostics.
     """
 
     def __init__(
@@ -377,8 +478,8 @@ class OrbitAnalyzer:
 
         if 'velocity' in info_orbit:
             self.v = np.sqrt(self.vx ** 2 + self.vy ** 2 + self.vz ** 2)
-            self.v_esc = gp.vesc(R=self.rho / 8) * 220
-            self.v_circ = gp.vcirc(R=self.rho / 8) * 220
+            self.v_esc = gp.vesc(R=self.rho / 8, use_physical=False) * 220
+            self.v_circ = gp.vcirc(R=self.rho / 8, use_physical=False) * 220
             self.v_pec = np.sqrt(self.vR ** 2 + self.vz ** 2 + (self.vT - self.v_circ) ** 2)
 
         if 'Galactic' in info_orbit:

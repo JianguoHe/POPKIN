@@ -111,7 +111,6 @@ struct_dtype_single = np.dtype([
     ('R_core', np.float64),
     ('R_conv_env', np.float64),
     ('L', np.float64),
-    ('L_core', np.float64),
     ('spin', np.float64),
     ('Teff', np.float64),
     ('mdot', np.float64),

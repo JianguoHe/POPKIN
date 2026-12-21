@@ -27,14 +27,15 @@ requires-python = ">=3.14"
 
 # Project dependencies.
 dependencies = [
+    "agama>=1.0",
     "astropy>=7.2.0",
-    "numpy>=2.0,<2.4",
+    "numpy>=2.0",
     "numba>=0.64.0",
     "scipy>=1.17.1",
     "tqdm>=4.67.3",
     "pandas>=3.0.2",
     "pyarrow>=24.0.0",
-    "legwork>=0.5.2",
+    "legwork>=0.5.3",
     "tables>=3.11.0",
 ]
 
@@ -42,6 +43,9 @@ dependencies = [
 [project.optional-dependencies]
 photometry = [
     "pyphot>=2.1.1",
+]
+plots = [
+    "matplotlib>=3.8",
 ]
 dev = [
     "gala>=1.11.0",

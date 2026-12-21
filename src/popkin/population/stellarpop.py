@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 import numpy as np
 from scipy.integrate import quad
+from scipy.special import expit
 
 from ..config.controls_default import (
     imf_scheme as DEFAULT_IMF_SCHEME,
@@ -22,6 +23,27 @@ from .imf import InitialMassFunction
 from .triple import TripleInitialConditions
 
 
+def _offner2023_fraction(masses):
+    """Evaluate the POPKIN fit to the Offner et al. (2023) multiplicity data."""
+    # Weighted fit to nine non-overlapping mass bins (0.075–50 solar masses)
+    # from Table 1, using their geometric centers. Outside that range the
+    # sigmoid extrapolates smoothly toward its fitted asymptotes.
+    low, high = 0.176239015814, 0.972466594821
+    slope, log_turnover = 3.228083957147, 0.157290289344
+    return low + (high - low) * expit(slope * (np.log10(masses) - log_turnover))
+
+
+def _haaften2013_fraction(masses):
+    """Evaluate the van Haaften et al. (2013) mass-dependent prescription."""
+    return np.clip(0.5 + 0.25 * np.log10(masses), 0.0, 1.0)
+
+
+_BINARY_FRACTION_MODELS = {
+    "offner2023": _offner2023_fraction,
+    "haaften2013": _haaften2013_fraction,
+}
+
+
 class StellarPopulationModel:
     """Initial stellar population assumptions used by parameter-space builders.
 
@@ -30,7 +52,8 @@ class StellarPopulationModel:
     imf : str or InitialMassFunction
         Name of the IMF model or an already configured IMF object.
     binary_fraction : float, str, or callable
-        A constant fraction, "haaften2013", or a function of primary mass.
+        A constant fraction, "offner2023", "haaften2013", or a function of
+        primary mass in solar masses.
     triple_fraction : float or callable
         A constant fraction or a function of primary mass. Defaults to zero.
     binary_config : BinaryInitialConditions or None
@@ -45,9 +68,9 @@ class StellarPopulationModel:
     sum is one. Fraction functions accept a scalar or an array and must return
     a scalar or an array with a compatible shape.
 
-    The "haaften2013" expression is clipped to [0, 1], reaching unity at
-    100 solar masses. It is not automatically divided into binary and triple
-    contributions.
+    "offner2023" uses POPKIN's fit to the total multiplicity fraction as an
+    effective binary fraction. "haaften2013" is clipped to [0, 1], reaching
+    unity at 100 solar masses. Neither model splits off a triple fraction.
     """
 
     def __init__(
@@ -80,7 +103,8 @@ class StellarPopulationModel:
                 ("binary_fraction", binary_fraction),
                 ("triple_fraction", triple_fraction)):
             if isinstance(fraction, str):
-                if name != "binary_fraction" or fraction != "haaften2013":
+                if (name != "binary_fraction"
+                        or fraction not in _BINARY_FRACTION_MODELS):
                     raise ValueError(f"Unsupported {name} model: {fraction!r}")
             elif isinstance(fraction, Real) and not isinstance(fraction, bool):
                 fraction = float(fraction)
@@ -111,9 +135,13 @@ class StellarPopulationModel:
             if callable(model):
                 values = model(float(masses) if masses.ndim == 0 else masses)
             elif isinstance(model, str):
-                if name != "binary_fraction" or model != "haaften2013":
+                evaluator = (
+                    _BINARY_FRACTION_MODELS.get(model)
+                    if name == "binary_fraction" else None
+                )
+                if evaluator is None:
                     raise ValueError(f"Unsupported {name} model: {model!r}")
-                values = np.clip(0.5 + 0.25 * np.log10(masses), 0.0, 1.0)
+                values = evaluator(masses)
             else:
                 values = model
 

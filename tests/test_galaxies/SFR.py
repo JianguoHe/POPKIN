@@ -1,52 +1,40 @@
-import json
-import sys
-import tracemalloc
+"""Plot the adopted overlapping-alpha Milky Way formation histories."""
+
 from pathlib import Path
 
-import numpy as np
-from popkin.galaxies import MilkyWay
 import matplotlib.pyplot as plt
+import numpy as np
+
+from popkin.galaxies import MilkyWay
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
-def sfr():
+def main():
     galaxy = MilkyWay()
+    tau = np.linspace(0, 13, 1301)
+    low = galaxy.low_alpha_disk.sfr(tau)
+    high = galaxy.high_alpha_disk.sfr(tau)
+    bulge = galaxy.bulge.sfr(tau)
+    total = low + high + bulge
 
-    # Create a time grid.
-    tau = np.linspace(0, 12, 1000)
+    plt.rcParams.update({"axes.labelsize": 15, "font.size": 11,
+                         "axes.spines.top": False, "axes.spines.right": False})
+    fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
+    ax.step(tau, low, where="post", label="Low-alpha disk", linewidth=2)
+    ax.step(tau, high, where="post", label="High-alpha disk", linewidth=2)
+    ax.step(tau, bulge, where="post", label="Bulge (high-alpha)", linewidth=2, linestyle="--")
+    ax.step(tau, total, where="post", label="Total", linewidth=2, linestyle=":", color="black")
+    ax.set(xlabel=r"Lookback time, $\tau$ (Gyr)", ylabel=r"SFR ($M_\odot\,\mathrm{yr}^{-1}$)",
+           xlim=(0, 13))
+    ax.set_ylim(bottom=0)
+    ax.grid(True, alpha=.3)
+    ax.legend(frameon=False)
+    output = SCRIPT_DIR / "figures" / "diagnostics"
+    output.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output / "SFR.pdf", dpi=300, bbox_inches="tight")
+    plt.close(fig)
 
-    # Compute the SFR of each component.
-    sfr_bulge = galaxy.bulge.sfr(tau)
-    sfr_thin = galaxy.thin_disk.sfr(tau)
-    sfr_thick = galaxy.thick_disk.sfr(tau)
 
-    # Compute the total SFR.
-    sfr_total = sfr_bulge + sfr_thin + sfr_thick
-
-    # Plot.
-    plt.rcParams.update({
-        'axes.labelsize': 20,
-        'xtick.labelsize': 20,
-        'ytick.labelsize': 20,
-        'legend.fontsize': 20,
-    })
-    plt.figure(figsize=(8, 6))
-
-    plt.plot(tau, sfr_bulge, label='Bulge', linewidth=2)
-    plt.plot(tau, sfr_thin, label='Thin Disk', linewidth=2)
-    plt.plot(tau, sfr_thick, label='Thick Disk', linewidth=2)
-    plt.plot(tau, sfr_total, label='Total', linewidth=2, linestyle='--', color='black')
-
-    plt.xlabel(r'$\tau~ (\mathrm{Gyr})$')
-    plt.ylabel(r'SFR $(M_{\odot} / \mathrm{yr})$')
-    plt.grid(True, alpha=0.3)
-    ax = plt.gca()
-    ax.tick_params(axis='both', which='both', top=True, right=True,
-                   labeltop=False, labelright=False, direction='in')
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(SCRIPT_DIR / 'figures' / 'SFR.pdf', dpi=300, bbox_inches='tight')
-    plt.show()
-
-sfr()
+if __name__ == "__main__":
+    main()

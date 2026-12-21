@@ -168,6 +168,7 @@ def post_supernova_orbit(
     sigma: float | int | None = None,
     impact: float | int = 0.0,
     reff: float | None = None,
+    kick2: np.ndarray | None = None,
 ):
     """Calculate post-supernova binary orbital parameters.
 
@@ -187,6 +188,10 @@ def post_supernova_orbit(
         Companion mass after the supernova [M_sun]. If None, use m2_pre.
     kick : np.ndarray | None, default=None
         Natal-kick velocity vector of the exploding star [km/s], shape (3,).
+    kick2 : np.ndarray | None, default=None
+        Simultaneous natal-kick velocity of the companion [km/s], shape (3,).
+        Both kick vectors are expressed in the same orbital frame. The relative
+        velocity therefore receives ``kick - kick2``.
     sigma : float | int | None, default=None
         One-dimensional Gaussian sigma [km/s] used to draw a random kick when
         kick is not provided.
@@ -260,6 +265,7 @@ def post_supernova_orbit(
     a_cgs: float = a * R_sun
 
     kick_cgs = _sample_kick_velocity_cgs(kick, sigma)
+    kick2_cgs = _sample_kick_velocity_cgs(kick2, None)
 
     # Impact velocity (km/s -> cm/s).
     impact_cgs: float = impact * km  # cm/s
@@ -284,7 +290,7 @@ def post_supernova_orbit(
     else:
         raise ValueError("impact must be non-negative")
 
-    # Check whether the event is a Type Ia supernova.
+    # Complete stellar disruption, as in Ia or PISN.
     if m1_post == 0.0:
         state = None
         a_output = None
@@ -297,7 +303,7 @@ def post_supernova_orbit(
         radial_motion = None
         return state, a_output, ecc_output, h_orbit_output, closest_approach, vc_offset, v1_runaway, v2_runaway, radial_motion
 
-    v_rel_post_SN_cgs = v_rel_pre_SN_cgs + kick_cgs - impact_vec_cgs
+    v_rel_post_SN_cgs = v_rel_pre_SN_cgs + kick_cgs - kick2_cgs - impact_vec_cgs
     v_rel_norm_cgs = np.sqrt(v_rel_post_SN_cgs[0] ** 2 + v_rel_post_SN_cgs[1] ** 2 + v_rel_post_SN_cgs[2] ** 2)
     # print("Post-supernova relative velocity vector", v_rel_post_SN_cgs)
 
@@ -320,7 +326,7 @@ def post_supernova_orbit(
     # Center-of-mass velocity.
     v_com_cgs = (
             (m1_post_cgs * (v_orb1_pre_SN_cgs + kick_cgs) +
-             m2_post_cgs * (v_orb2_pre_SN_cgs + impact_vec_cgs)) / m_post_cgs
+             m2_post_cgs * (v_orb2_pre_SN_cgs + kick2_cgs + impact_vec_cgs)) / m_post_cgs
     )
     # print("Center-of-mass velocity:", v_com_cgs)
 

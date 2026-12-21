@@ -355,7 +355,7 @@ def zcnsts_set(self):
     self.gbp[41] = (self.gbp[38] * self.zpars[2] ** self.gbp[39] - lhefl) / (np.exp(self.zpars[2] * self.gbp[40]) * lhefl)
 
     # finish THe
-    thefl = self.tHef(self.zpars[2], dum1, mhefl) * (self.zpars[2])
+    thefl = self.tHef(self.zpars[2], dum1, mhefl) * self.tbgbf(self.zpars[2])
     self.gbp[57] = (thefl - self.gbp[54]) / (self.gbp[54] * np.exp(self.gbp[56] * self.zpars[2]))
 
     # finish Tblf

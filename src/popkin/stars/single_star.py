@@ -7,7 +7,8 @@ from popkin.constants import ahe, aco, tiny
 from popkin.constants import period_to_sep, struct_dtype_single
 from popkin.constants import sec_per_year, Z_sun, R_sun, T_eff_sun
 from popkin.config.controls_default import (
-    max_time, max_step, ini_spin_scheme, compact_star_max_timestep,
+    max_evolution_time_myr, max_evolution_steps,
+    ini_spin_scheme, compact_star_max_timestep, radial_change_fraction,
     ccsn_remnant_prescription, ccsn_remnant_maltsev_fallback, ccsn_remnant_maltsev_fallback_model,
     ccsn_kick_prescription, ccsn_kick_maxwellian_sigma, ccsn_kick_bh_scaling,
     ccsn_kick_lognormal_mu, ccsn_kick_lognormal_sigma, ccsn_kick_lognormal_vmax, 
@@ -26,8 +27,10 @@ apply_user_config(globals(), "inlist")
 spec = [
     ('type', int64),                        # stellar type
     ('Z', float64),                         # initial metallicity
-    ('mass0', float64),                     # initial mass [unit: M_sun]
+    ('mass_zams', float64),                 # stellar mass at zams [unit: M_sun]
+    ('mass0', float64),                     # effective initial mass [unit: M_sun]
     ('mass', float64),                      # current mass [unit: M_sun]
+    ('mass_pre_sn', float64),               # mass immediately before the latest supernova [unit: M_sun]
     ('R', float64),                         # radius [unit: R_sun]
     ('L', float64),                         # luminosity [unit: L_sun]
     ('dt', float64),                        # evolutionary timestep [unit: yr]
@@ -41,7 +44,6 @@ spec = [
     ('R_conv_env', float64),                # radius of convective envelope [unit: R_sun]
     ('R_rl', float64),                      # radius of roche lobe [unit: R_sun]
     ('R_mt', float64),                      # fitted radius used to calculate the mass-transfer rate [unit: R_sun]
-    ('L_core', float64),                    # luminosity of core [unit: L_sun]
     ('mdot', float64),                      # mass-change rate [unit: M_sun / yr]
     ('mdot_wind', float64),                 # mass-change rate due to stellar wind [unit: M_sun / yr]
     ('mdot_wind_loss', float64),            # stellar-wind mass-loss rate [unit: M_sun / yr]
@@ -55,6 +57,8 @@ spec = [
     ('time', float64),                      # evolutionary time [unit: yr]
     ('age', float64),                       # stellar age [unit: Myr]
     ('step', int64),                        # current iteration number
+    ('max_evolution_time_myr', float64),
+    ('max_evolution_steps', int64),
     ('data', from_dtype(struct_dtype_single)[:]),   # Array for storing properties at each timestep
     ('zpars', float64[:]),                  # metallicity-related parameters
     ('msp', float64[:]),                    # main-sequence branch coefficients
@@ -73,7 +77,7 @@ spec = [
     ('tau_kh', float64),                    # Kelvin-Helmholtz timescale
     ('tau_dyn', float64),                   # dynamical timescale
     ('lambda_bind', float64),               # binding energy parameter for common envelope evolution
-    ('event', types.string),                # event that occurs during the evolution of the star, including AIC, ECSN, CCSN, Ia, or None
+    ('event', types.string),                # AIC, ECSN, CCSN, PPISN, PISN, Ia, or None
     ('v_kick', float64[:]),                 # kick velocity imparted by the supernova explosion
     ('first_mt_case', int64),               # mass-transfer case of the first episode in which this star acts as the donor
     ('index', int64),                       # stellar index, used as random seed
@@ -82,11 +86,19 @@ spec = [
 
 @conditional_jitclass(spec)
 class SingleStar:
-    def __init__(self, type, Z, mass, index=0):
+    def __init__(self, type, Z, mass, index=0,
+                 max_evolution_time_myr=max_evolution_time_myr,
+                 max_evolution_steps=max_evolution_steps):
+        if not np.isfinite(max_evolution_time_myr) or max_evolution_time_myr <= 0:
+            raise ValueError('max_evolution_time_myr must be finite and positive')
+        if max_evolution_steps < 1:
+            raise ValueError('max_evolution_steps must be positive')
         self.type = type
         self.Z = Z
+        self.mass_zams = mass
         self.mass0 = mass
         self.mass = mass
+        self.mass_pre_sn = np.nan
         self.R = 0.
         self.L = 0.
         self.dt = 0.
@@ -100,7 +112,6 @@ class SingleStar:
         self.R_conv_env = 0.
         self.R_rl = 0.
         self.R_mt = 0.
-        self.L_core = 0.
         self.mdot = 0.
         self.mdot_wind = 0.
         self.mdot_wind_loss = 0.
@@ -114,7 +125,9 @@ class SingleStar:
         self.time = 0.
         self.age = 0.
         self.step = 0
-        self.data = np.zeros(max_step, dtype=struct_dtype_single)
+        self.max_evolution_time_myr = max_evolution_time_myr
+        self.max_evolution_steps = max_evolution_steps
+        self.data = np.zeros(max_evolution_steps, dtype=struct_dtype_single)
         self.zpars = np.zeros(20)
         self.msp = np.zeros(200)
         self.gbp = np.zeros(200)
@@ -144,18 +157,21 @@ class SingleStar:
     #                                                 Evolve a single star
     # ------------------------------------------------------------------------------------------------------------------
     def evolve(self, loop=True):
-        while self.step < max_step:
+        end_time = self.max_evolution_time_myr * 1e6  # yr
+        while self.step < self.max_evolution_steps:
             # Update the stellar mass, spin, surface temperature, thermal and dynamical timescales, and related properties.
             self.update()
 
-            # Handle supernova events. A single star cannot produce an Ia SN in this loop; binary Ia events are handled elsewhere.
-            if self.event in {'AIC', 'ECSN', 'CCSN'}:
+            # Record terminal events; preserve them for the binary driver when loop=False.
+            if self.event in {'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'}:
                 self.dt = 1e-6
                 # Normal single-star evolution.
                 if loop:
                     self.save()
                     self.reset()
                     self.step += 1
+                    if self.step >= self.max_evolution_steps:
+                        break
                 # Single-star evolution after binary disruption.
                 else:
                     break
@@ -175,17 +191,17 @@ class SingleStar:
             # Determine the next timestep for the current evolutionary phase [unit: yr].
             self.timestep()
 
-            # For non-compact stars, limit mass loss to <1% per step and keep it below the envelope mass.
-            self.limit_mass_change()
+            # Limit mass and radius changes before advancing the evolution.
+            self.limit_mass_radius_change()
 
             # If this is a disrupted-binary component, exit and continue the subsequent evolution in the binary module.
             if not loop:
-                self.dt = min(self.dt, max_time * 1e6 - self.time, ((self.time // 1e9) + 1) * 1e9 - self.time)
+                self.dt = min(self.dt, end_time - self.time, ((self.time // 1e9) + 1) * 1e9 - self.time)
                 break
 
             # Keep the evolution within the maximum allowed time.
-            if self.time < max_time * 1e6:
-                self.dt = min(self.dt, max_time * 1e6 - self.time, ((self.time // 1e9) + 1) * 1e9 - self.time)
+            if self.time < end_time:
+                self.dt = min(self.dt, end_time - self.time, ((self.time // 1e9) + 1) * 1e9 - self.time)
             # Finish the evolution after reaching the maximum allowed time.
             else:
                 self.finish()
@@ -221,7 +237,6 @@ class SingleStar:
         self.data[self.step]['R_core'] = self.R_core
         self.data[self.step]['R_conv_env'] = self.R_conv_env
         self.data[self.step]['L'] = self.L
-        self.data[self.step]['L_core'] = self.L_core
         self.data[self.step]['spin'] = self.spin
         self.data[self.step]['Teff'] = self.Teff
         self.data[self.step]['event'] = self.event_map()
@@ -301,14 +316,13 @@ class SingleStar:
         # 确定恒星的光度、半径、核质量、核半径、对流包层质量/半径/转动惯量系数
         self.StellarProp()
 
-        # Return immediately if an Ia SN occurs.
-        # 如果发生Ia SN, 则退出
-        if self.event == 'Ia':
+        # A massless remnant has no spin or stellar timescales to update.
+        if self.type == 15:
             return
 
         # If a supernova occurs, record the center-of-mass velocity offset.
         # 如果发生超新星爆炸, 记录质心速度偏移
-        if self.event in {'AIC', 'ECSN', 'CCSN'}:
+        if self.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
             self.SN_kick()
 
         # For a non-degenerate Roche-lobe-filling donor, the computed radius is the fitted radius, while the true
@@ -386,6 +400,7 @@ class SingleStar:
         self.jdot = self.jdot_wind = self.jdot_mb = self.jdot_mt = self.jdot_tide = 0
         self.event = 'None'
         self.v_kick = np.full(3, np.nan)
+        self.mass_pre_sn = np.nan
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                                    Event mapping
@@ -395,6 +410,8 @@ class SingleStar:
             'AIC': b'AIC',
             'ECSN': b'ECSN',
             'CCSN': b'CCSN',
+            'PPISN': b'PPISN',
+            'PISN': b'PISN',
             'Ia': b'Ia',
             'None': b'None'
         }
@@ -470,18 +487,91 @@ class SingleStar:
             self.dt = min(self.dt, 0.03 * self.jspin / abs(self.jdot_mb))
 
     # ------------------------------------------------------------------------------------------------------------------
-    #                                           Limit mass loss rate (M_sun/yr)
+    #                             Limit mass and radius changes before advancing the evolution.
     # ------------------------------------------------------------------------------------------------------------------
-    def limit_mass_change(self):
+    def limit_mass_radius_change(self):
         self.mdot = self.mdot_wind_loss + self.mdot_wind_acc + self.mdot_mt
-        if self.type < 10:
-            # Limit mass loss to 1% per timestep
-            if abs(self.mdot * self.dt) > 0.01 * self.mass:
-                self.dt = min(self.dt, 0.01 * self.mass / abs(self.mdot))
 
-            # Limit mass loss to the total envelope mass
-            if abs(self.mdot * self.dt) > self.mass - self.M_core:
-                self.dt = min(self.dt, (self.mass - self.M_core) / abs(self.mdot))
+        self.limit_wind_temperature_change()
+
+        if self.type >= 10:
+            return
+
+        # Limit mass change to 1% per timestep
+        if abs(self.mdot * self.dt) > 0.01 * self.mass:
+            self.dt = min(self.dt, 0.01 * self.mass / abs(self.mdot))
+
+        # Limit net mass loss to the remaining envelope mass
+        envelope_mass = max(self.mass - self.M_core, 0.0)
+        if self.mdot < 0 and -self.mdot * self.dt > envelope_mass:
+            self.dt = min(self.dt, envelope_mass / -self.mdot)
+
+        # Limit radius change
+        if self.step <= 0 or radial_change_fraction <= 0.0:
+            return
+
+        previous = self.data[self.step - 1]
+        if previous['type'] != self.type:
+            return
+
+        previous_radius = previous['R']
+        elapsed = self.time - previous['time'] * 1e6
+        if previous_radius <= 0.0 or elapsed <= 0.0 or self.R_mt <= 0.0:
+            return
+
+        radius_change = abs(self.R_mt - previous_radius)
+        if radius_change > 0.0:
+            dt_radius = radial_change_fraction * elapsed * previous_radius / radius_change
+            self.dt = min(self.dt, max(0.1, dt_radius))
+
+    # Refine the timestep when the recent temperature trend approaches a wind-regime boundary.
+    def limit_wind_temperature_change(self):
+        if self.step < 1 or not (0 <= self.type <= 6):
+            return
+
+        if wind_model == 'belczynski2010':
+            if self.is_lbv_like():
+                return
+            boundary1 = 1.25e4
+            boundary2 = 2.5e4
+            boundary3 = 5.0e4
+        elif wind_model == 'merritt2026':
+            if self.mass >= 100.0 or self.Z <= 0.0:
+                return
+            gamma = self.cal_gamma_e_electron_scattering()
+            log_metallicity = np.log10(self.Z / Z_sun)
+            charrho = -14.94 + 3.1857 * gamma + 0.42 * log_metallicity
+            t2 = (61.2 + 2.59 * charrho) * 1000.0
+            t1 = (100.0 + 6.0 * charrho) * 1000.0
+            boundary1 = 8.0e3
+            boundary2 = t1
+            boundary3 = t2
+        else:
+            return
+
+        previous = self.data[self.step - 1]
+        elapsed = self.time - previous['time'] * 1e6
+        if previous['type'] != self.type or elapsed <= 0.0:
+            return
+
+        temperature_rate = (self.Teff - previous['Teff']) / elapsed
+        if temperature_rate == 0.0:
+            return
+
+        for i in range(3):
+            if i == 0:
+                boundary = boundary1
+            elif i == 1:
+                boundary = boundary2
+            else:
+                boundary = boundary3
+            distance = boundary - self.Teff
+            if distance * temperature_rate < 0.0:
+                continue
+
+            dt_to_boundary = abs(distance / temperature_rate)
+            if dt_to_boundary < 2.0 * self.dt:
+                self.dt = min(self.dt, max(0.1, 0.5 * dt_to_boundary))
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                   Stellar wind effects (mass / spin angular momentum)
@@ -543,41 +633,27 @@ class SingleStar:
             else:
                 self.cal_mdot_wind_hurley2000(ecc=ecc)
 
-    # Calculate the total stellar wind mass loss using the phase-based Merritt2026 dispatcher.
+    # Calculate the total stellar wind mass loss using the Merritt2026 model.
     def cal_mdot_wind_merritt2026(self, ecc):
-        regime = self.classify_wind_regime_merritt2026()
-        mdot_phase = self.cal_mdot_phase_merritt2026(regime=regime, ecc=ecc)
-        mdot_lbv = self.cal_mdot_LBV_Hurley() if self.is_lbv_like() else 0.0
-        self.mdot_wind_loss = -(mdot_phase + mdot_lbv)
-
-    # Classify the dominant stellar-wind regime used by the Merritt2026 branch.
-    def classify_wind_regime_merritt2026(self):
+        # WR/stripped-helium stars
         if 7 <= self.type <= 9:
-            return 'WR_STRIPPED'
-        if 0 <= self.type <= 6 and self.mass >= 100.0:
-            return 'VMS'
-        if 0 <= self.type <= 6 and self.mass < 100.0 and self.Teff >= 8.0e3:
-            return 'OB'        
-        if 2 <= self.type <= 6 and self.mass0 >= 8.0 and self.Teff < 8.0e3:
-            return 'RSG'
-        return 'OTHER'
+            mdot_base = self.cal_mdot_WR_Merritt2026()
+        # VMS
+        elif 0 <= self.type <= 6 and self.mass >= 100.0:
+            mdot_base = self.cal_mdot_VMS_Sabhahit2023()
+        # OB stars
+        elif 0 <= self.type <= 6 and self.mass < 100.0 and self.Teff >= 8.0e3:
+            mdot_base = self.cal_mdot_OB_vink_sander2021()
+        # RSG
+        elif 2 <= self.type <= 6 and self.mass_zams >= 8.0 and self.Teff < 8.0e3:
+            mdot_base = self.cal_mdot_RSG_Decin2024()
+        # Hurley fallback (already includes LBV)
+        else:
+            self.cal_mdot_wind_hurley2000(ecc=ecc)
+            return
 
-    # Dispatch the phase-specific wind prescription used by the Merritt2026 branch.
-    def cal_mdot_phase_merritt2026(self, regime, ecc):
-        if regime == 'WR_STRIPPED':
-            return self.cal_mdot_WR_Merritt2026()
-        if regime == 'RSG':
-            return self.cal_mdot_RSG_Decin2024()
-        if regime == 'VMS':
-            return self.cal_mdot_VMS_Sabhahit2023()
-        if regime == 'OB':
-            return self.cal_mdot_OB_vink_sander2021()
-
-        if 0 <= self.type <= 6:
-            return max(self.cal_mdot_NJ(), self.cal_mdot_KR(ecc=ecc), self.cal_mdot_VW(), self.cal_mdot_WR_hurley2000())
-        if 7 <= self.type <= 9:
-            return max(self.cal_mdot_NJ(), self.cal_mdot_KR(ecc=ecc), self.cal_mdot_WR_hurley2000())
-        return 0.0
+        # LBV contribution
+        self.mdot_wind_loss = -(mdot_base + self.cal_mdot_LBV_Hurley())
 
     # Return whether the star satisfies the Humphreys-Davidson LBV criterion.
     def is_lbv_like(self):
@@ -760,27 +836,6 @@ class SingleStar:
             mdot_OB = 0.0
         return mdot_OB
 
-    def cal_mdot_RSG_Decin2024(self):
-        """Return the CO-based RSG mass-loss rate from Decin et al. (2024).
-
-        Merritt et al. (2026) adopt the CO calibration as their default RSG
-        prescription. The fitted relation is
-
-            log10(Mdot / [10^-5 M_sun yr^-1]) = (R_SED + DeltaR)
-                                              + S * (M_init / 10 M_sun)
-                                              + b * log10(L / 10^5 L_sun),
-
-        with best-fit values ``R_SED = 1.77``, ``DeltaR = 0.49``,
-        ``S = -1.68``, and ``b = 3.50``. Regime selection is handled
-        upstream by ``classify_wind_regime_merritt2026()``.
-        """
-        r_sed = 1.77
-        delta_r = 0.49
-        s = -1.68
-        b = 3.50
-        log_mdot = -5.0 + (r_sed + delta_r) + s * (self.mass0 / 10.0) + b * np.log10(self.L / 1.0e5)
-        return 10.0 ** log_mdot
-
     def cal_mdot_VMS_Sabhahit2023(self):
         """Return the VMS mass-loss rate from Sabhahit et al. (2023).
 
@@ -817,6 +872,26 @@ class SingleStar:
         mdot_switch = 10.0 ** (-1.86 * np.log10(self.Z) - 8.90)
         mdot_vms = mdot_switch * (self.L / l_switch) ** 4.77 * (self.mass / m_switch) ** (-3.99)
         return mdot_vms
+
+    def cal_mdot_RSG_Decin2024(self):
+        """Return the CO-based RSG mass-loss rate from Decin et al. (2024).
+
+        Merritt et al. (2026) adopt the CO calibration as their default RSG
+        prescription. The fitted relation is
+
+            log10(Mdot / [10^-5 M_sun yr^-1]) = (R_SED + DeltaR)
+                                              + S * (M_init / 10 M_sun)
+                                              + b * log10(L / 10^5 L_sun),
+
+        with best-fit values ``R_SED = 1.77``, ``DeltaR = 0.49``,
+        ``S = -1.68``, and ``b = 3.50``.
+        """
+        r_sed = 1.77
+        delta_r = 0.49
+        s = -1.68
+        b = 3.50
+        log_mdot = -5.0 + (r_sed + delta_r) + s * (self.mass_zams / 10.0) + b * np.log10(self.L / 1.0e5)
+        return 10.0 ** log_mdot
 
     # Calculate the Merritt2026 WR/stripped-helium wind.
     def cal_mdot_WR_Merritt2026(self):
@@ -895,7 +970,7 @@ class SingleStar:
     # ------------------------------------------------------------------------------------------------------------------
     def timestep(self):
         # Set timestep for different evolutionary stages
-        pts1 = 0.04      # MS       # 从0.05 → 0.04, 仅针对极少数系统(1/100000)做的优化
+        pts1 = 0.02      # MS       # 从0.05 → 0.04, 仅针对极少数系统(1/100000)做的优化
         pts2 = 0.01      # CHeB, GB, AGB, HeGB
         pts3 = 0.02      # HG, HeMS
 
@@ -941,6 +1016,49 @@ class SingleStar:
             dtr = dt
 
         self.dt = max(0.1, min(dt, dtr) * 1e6)
+
+    # ------------------------------------------------------------------------------------------------------------------
+    #                               Resolve terminal explosions of non-degenerate cores
+    # ------------------------------------------------------------------------------------------------------------------
+    def SN_explosion(self, m_he):
+        # H-rich stars use the BSE BAGB helium-core proxy; stripped He stars use their current mass.
+        self.mass_pre_sn = self.mass
+        self.age = 0.0
+        if 35.0 <= m_he <= 60.0:
+            self.SN_PPISN(m_he)
+        elif 60.0 < m_he <= 135.0:
+            self.type = 15
+            self.event = 'PISN'
+            self.f_fb = 0.0
+            self.v_kick = np.zeros(3)
+        else:
+            self.SN_remnant(m_he)
+
+        self.StellarCal()
+        if self.type == 13:
+            self.StellarProp_NS(initialize=True)
+        elif self.type == 14:
+            self.StellarProp_BH()
+        else:
+            self.StellarProp_Massless_remnant()
+
+    # ------------------------------------------------------------------------------------------------------------------
+    #                              Marchant PPISN fit adopted by default in COMPAS
+    # ------------------------------------------------------------------------------------------------------------------
+    def SN_PPISN(self, m_he):
+        # Marchant et al. (2019), arXiv:1810.13412; valid for 35 <= M_He <= 60 Msun.
+        ratio = (((((((-1.63057326e-8 * m_he + 5.36316755e-6) * m_he
+                     - 7.52206933e-4) * m_he + 5.83107626e-2) * m_he
+                     - 2.69801221) * m_he + 7.45060098e1) * m_he
+                     - 1.13694590e3) * m_he + 7.39643451e3)
+        baryonic_mass = min(self.mass, m_he * max(0.0, min(1.0, ratio)))
+        # COMPAS defaults to a fixed 0.1 Msun neutrino mass loss at BH formation.
+        self.mass = max(0.0, baryonic_mass - 0.1)
+        self.type = 14 if self.mass > 0.0 else 15
+        self.event = 'PPISN' if self.type == 14 else 'PISN'
+        self.f_fb = 1.0 if self.type == 14 else 0.0
+        self.kick_mean = self.kick_sigma = 0.0
+        self.v_kick = np.zeros(3)
 
     # ------------------------------------------------------------------------------------------------------------------
     #                    Determine the compact-remnant type (NS/BH) and remnant mass for each CCSN model
@@ -1180,8 +1298,11 @@ class SingleStar:
     #                                      Natal-kick velocity after supernova explosion
     # ------------------------------------------------------------------------------------------------------------------
     def SN_kick(self):
+        # PPISN remnants receive no natal kick in the default COMPAS model.
+        if self.event in {'PPISN', 'PISN'}:
+            self.v_kick = np.zeros(3)
         # Neutron star or black hole formed through AIC.
-        if self.event == 'AIC':
+        elif self.event == 'AIC':
             self.v_kick = aic_kick_maxwellian_sigma * np.random.standard_normal(size=3)
         # Neutron star formed through ECSN.
         elif self.event == 'ECSN':
@@ -1231,7 +1352,7 @@ class SingleStar:
                 else:
                     raise ValueError("Unsupported ccsn_kick_bh_scaling. Expected one of: 'full', 'zero', 'fallback'.")
         else:
-            raise ValueError("Unsupported supernova event. Expected one of: 'AIC', 'ECSN', 'CCSN'.")
+            raise ValueError("Unsupported supernova event. Expected one of: 'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN'.")
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                Determine the envelope binding-energy parameter lambda
@@ -1372,11 +1493,6 @@ class SingleStar:
     #
     # ------------------------------------------------------------------------------------------------------------------
     def StellarCal(self):
-        # Limit the initial mass of non-degenerate stars to keep it within the fitting range.
-        # 限制非简并星的初始质量, 防止超过拟合范围
-        if self.mass0 > 100 and self.type < 10:
-            self.mass0 = 100
-
         if self.type <= 6:
             self.StellarCal_H_star()
         elif self.type <= 9:
@@ -1393,7 +1509,7 @@ class SingleStar:
     def StellarCal_H_star(self):
         # Main-sequence and BGB times.
         # 主序和 BGB 时间
-        self.tscls[1] = self.tbgbf()
+        self.tscls[1] = self.tbgbf(self.mass0)
         self.tm = np.maximum(self.zpars[8], self.thook_div_tBGB()) * self.tscls[1]
         # Luminosities at ZAMS and at the end of the main sequence.
         # 零龄主序和主序末尾的光度
@@ -1564,10 +1680,6 @@ class SingleStar:
                 self.tscls[14] = self.tscls[11] - (1 / ((self.GB[6] - 1) * self.GB[2] * self.GB[3])) * (
                             mcmax ** (1 - self.GB[6]))
         self.tscls[14] = np.maximum(tbagb, self.tscls[14])
-        if self.mass0 > 100:
-            self.tn = self.tscls[2]
-            return
-
         # Calculate the nuclear timescale: the time to exhaust nuclear fuel without further mass loss.
         # We define the time when Mc = self.mass as Tn, which is also used to determine the required timestep.
         # Note that for some stars, after reaching Mc = self.mass, there is still a helium-star evolution phase,
@@ -1711,14 +1823,9 @@ class SingleStar:
         else:
             raise ValueError("Unsupported stellar type. Expected an integer type in the range 0..15.")
 
-        # Compute core luminosity/radius.
-        # 计算恒星核的光度/半径
+        # Compute core radius;
+        # Apply luminosity/radius corrections for non-MS stars with strongly stripped envelopes
         self.StellarProp_core()
-
-        # Apply luminosity/radius perturbations for stars with strongly reduced envelopes
-        # due to winds or mass transfer, except for main-sequence stars.
-        # 考虑包层显著减少（星风、物质转移）情况下的光度/半径扰动(主序星除外)
-        self.StellarProp_perturb()
 
         # Estimate the convective-envelope mass, radius, and gyration radius.
         # 估算对流包层的质量、半径, 以及包层的 gyration radius
@@ -2121,26 +2228,19 @@ class SingleStar:
                     # (Such massive stars generally explode before entering TPAGB, so this branch is unlikely to be used.)
                     # 非简并的CO核发生超新星爆炸(这种大质量的恒星一般在进入TPAGB之前就发生了SN, 所以下面这个分支大概率用不到)
                     else:
-                        self.SN_remnant(mcbagb)
-                        self.StellarCal()
-                        if self.type == 13:
-                            self.StellarProp_NS(initialize=True)
-                        else:
-                            self.StellarProp_BH()
+                        self.SN_explosion(mcbagb)
                     return
 
             # Check whether the CO/ONe core mass exceeds the SN explosion limit.
-            # Massive stars explode during EAGB when the core mass equals the helium core mass.
-            # Therefore, we compare the CO core mass with the critical value and use the critical value
-            # as the core mass for the SN evolution.
+            # This BSE CO-core threshold ends the track; the helium-core mass selects the explosion channel.
             # 检验CO/ONe核质量是否超过超新星爆炸极限质量
-            # 大质量恒星会在EAGB发生SN, 此时核质量=He核质量, 因此需用CO核质量和临界值比较, 然后将临界值作为核质量, 方便SN演化
             if mcmax - self.M_co_core <= 1e-10:
                 self.age = 0.0
                 self.M_core = mcmax
                 # Degenerate CO core mass reaches Mch: the star collapses, triggering a Type Ia SN, leaving no remnant.
                 # 简并CO核质量达到 mch 后, 星体坍缩引发Ia超新星爆炸后不会留下恒星遗迹
                 if mcbagb < 1.83:
+                    self.mass_pre_sn = self.mass
                     self.type = 15
                     self.event = 'Ia'
                     self.StellarCal()
@@ -2150,20 +2250,14 @@ class SingleStar:
                 # 半简并的碳氧核(非中心)点燃形成简并的氧氖核, 核质量达到 M_ECSN 后经电子俘获型超新星爆发, 留下中子星
                 elif mcbagb < 2.25:
                     self.type = 13
+                    self.mass_pre_sn = self.mass
                     self.mass = 1.3
                     self.event = 'ECSN'
                     self.StellarCal()
                     self.StellarProp_NS(initialize=True)
-                # Non-degenerate CO core ignites at the center, eventually burning to an iron core,
-                # which collapses and produces a core-collapse SN, leaving a neutron star or black hole.
-                # 非简并的CO核在中心点燃, 最终重元素燃烧生成铁核, 经历铁核坍缩后发生超新星爆炸, 留下中子星或黑洞
+                # Non-degenerate core.
                 else:
-                    self.SN_remnant(mcbagb)
-                    self.StellarCal()
-                    if self.type == 13:
-                        self.StellarProp_NS(initialize=True)
-                    else:
-                        self.StellarProp_BH()
+                    self.SN_explosion(mcbagb)
             # Calculate radius
             # 计算半径
             else:
@@ -2234,6 +2328,7 @@ class SingleStar:
                         self.StellarCal()
                         self.StellarProp_WD(initialize=True)
                     else:
+                        self.mass_pre_sn = self.mass
                         self.type = 15
                         self.event = 'Ia'
                         self.StellarCal()
@@ -2251,6 +2346,7 @@ class SingleStar:
                         self.StellarProp_WD(initialize=True)
                     else:
                         self.type = 13
+                        self.mass_pre_sn = self.mass
                         self.mass = 1.3
                         self.event = 'ECSN'
                         self.StellarCal()
@@ -2276,24 +2372,15 @@ class SingleStar:
                             self.StellarProp_WD(initialize=True)
                         elif self.M_core < M_ch:
                             self.type = 13
+                            self.mass_pre_sn = self.mass
                             self.mass = 1.3
                             self.event = 'ECSN'
                             self.StellarCal()
                             self.StellarProp_NS(initialize=True)
                         else:
-                            self.SN_remnant(mcbagb=self.mass)
-                            self.StellarCal()
-                            if self.type == 13:
-                                self.StellarProp_NS(initialize=True)
-                            else:
-                                self.StellarProp_BH()
+                            self.SN_explosion(self.mass)
                     else:
-                        self.SN_remnant(mcbagb=self.mass)
-                        self.StellarCal()
-                        if self.type == 13:
-                            self.StellarProp_NS(initialize=True)
-                        else:
-                            self.StellarProp_BH()
+                        self.SN_explosion(self.mass)
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                Compute luminosity/radius/core mass for white dwarfs
@@ -2310,6 +2397,7 @@ class SingleStar:
 
         if self.type == 12:
             if self.mass >= M_ECSN and not initialize:
+                self.mass_pre_sn = self.mass
                 self.type = 13
                 self.age = 0.0
                 self.mass = 1.3
@@ -2319,6 +2407,7 @@ class SingleStar:
                 return
         else:
             if self.mass >= M_ch and not initialize:
+                self.mass_pre_sn = self.mass
                 self.type = 15
                 self.event = 'Ia'
                 self.StellarCal()
@@ -2338,12 +2427,7 @@ class SingleStar:
         else:
             self.L = 635 * self.mass * self.zpars[14] / (xx * (self.age + 0.1)) ** 1.4
 
-        self.R = max(1e6 / R_sun, 0.0115 * np.sqrt((M_ch / self.mass) ** (2 / 3) - (self.mass / M_ch) ** (2 / 3)))
-        self.R = min(0.1, self.R)
-        if self.mass < 0.0005:
-            self.R = 0.09
-        if self.mass < 0.000005:
-            self.R = 0.009
+        self.R = self.white_dwarf_radius(self.mass)
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                  Compute luminosity/radius/core mass for neutron stars
@@ -2355,6 +2439,7 @@ class SingleStar:
         # AIC black hole.
         # AIC黑洞
         if self.mass > max_ns_mass and not initialize:
+            self.mass_pre_sn = self.mass
             self.type = 14
             self.age = 0.0
             self.event = 'AIC'
@@ -2372,51 +2457,57 @@ class SingleStar:
         self.R = 4.24e-6 * self.mass
 
     # ------------------------------------------------------------------------------------------------------------------
-    #                                  Massless remnant, such as after Type Ia SN or merger
+    #                                  Massless remnant after Ia, PISN, or merger
     #                                            无质量恒星(Ia、合并等情况)
     # ------------------------------------------------------------------------------------------------------------------
     def StellarProp_Massless_remnant(self):
         self.mass = 0.0
         self.M_core = 0.0
+        self.M_co_core = 0.0
+        self.M_conv_env = 0.0
+        self.R_core = 0.0
+        self.R_conv_env = 0.0
         self.L = 1e-10
         self.R = 1e-10
         self.R_mt = 1e-10
         self.age = 0.0
+        self.spin = self.jspin = 0.0
+        self.mdot = self.mdot_wind = self.mdot_wind_loss = self.mdot_wind_acc = self.mdot_mt = 0.0
+        self.jdot = self.jdot_wind = self.jdot_mb = self.jdot_mt = self.jdot_tide = 0.0
 
     # ------------------------------------------------------------------------------------------------------------------
-    #                                         Compute core radius and luminosity
-    #                                               计算核半径、核光度
+    #      Compute core radius; apply luminosity/radius corrections for non-MS stars with strongly stripped envelopes
+    #                                   计算核半径；对包层被显著剥离的非主序星，修正其光度/半径
     # ------------------------------------------------------------------------------------------------------------------
     def StellarProp_core(self):
+        # Use lx and rx for the luminosity and radius of the remnant that the star will become.
+
         # Main-sequence phase.
-        # 主序阶段
         if self.type <= 1 or self.type == 7:
             self.R_core = 0.
-            self.L_core = 0.
         # Hertzsprung-gap/giant phase.
-        # 赫氏空隙/巨星阶段
         elif 2 <= self.type <= 3:
             # Non-degenerate helium core.
             # 非简并的氦核
             if self.mass0 > self.zpars[2]:
-                self.R_core = self.rzhef(self.M_core)
-                self.L_core = self.lzhef(self.M_core)
+                lx = self.lzhef(self.M_core)
+                rx = self.rzhef(self.M_core)
+                self.R_core = rx
             # Degenerate helium core.
             # 简并氦核
             else:
-                self.R_core = 5 * 0.0115 * np.sqrt(
-                    max(1.48204e-6, (M_ch / self.M_core) ** (2 / 3) - (self.M_core / M_ch) ** (2 / 3)))
                 if wd_use_modified_mestel_cooling:
-                    self.L_core = 300.0 * self.M_core * self.zpars[14] / ((ahe * 0.1) ** 1.18)
+                    lx = 300.0 * self.M_core * self.zpars[14] / ((ahe * 0.1) ** 1.18)
                 else:
-                    self.L_core = 635.0 * self.M_core * self.zpars[14] / ((ahe * 0.1) ** 1.4)
+                    lx = 635.0 * self.M_core * self.zpars[14] / ((ahe * 0.1) ** 1.4)
+                rx = self.white_dwarf_radius(self.M_core)
+                self.R_core = 5 * rx
         # Horizontal branch.
-        # 水平分支
         elif self.type == 4:
             tau = (self.age - self.tscls[2]) / self.tscls[3]
-            self.R_core = self.rzhef(self.M_core) * (
-                    1.0 + max(0.0, 0.4 - 0.22 * np.log10(self.M_core)) * (tau - tau ** 6))
-            self.L_core = self.lzhef(self.M_core) * (1.0 + 0.45 * tau + max(0.0, 0.85 - 0.08 * self.M_core) * tau ** 2)
+            lx = self.lzhef(self.M_core) * (1.0 + 0.45 * tau + max(0.0, 0.85 - 0.08 * self.M_core) * tau ** 2)
+            rx = self.rzhef(self.M_core) * (1.0 + max(0.0, 0.4 - 0.22 * np.log10(self.M_core)) * (tau - tau ** 6))
+            self.R_core = rx
         # EAGB phase.
         elif self.type == 5:
             tbagb = self.tscls[2] + self.tscls[3]
@@ -2429,11 +2520,12 @@ class SingleStar:
             # 把此时的核当作是一个氦巨星, 计算核的半径和光度
             self.type, self.mass0, self.mass = 9, self.M_core, self.M_core
             self.StellarCal()
-            lc = self.mc_to_lum_gb(self.M_co_core, self.GB)
-            lc = self.lums[2] * (lc / self.lums[2]) ** tau if tau < 1 else lc
-            rc = self.rzhef(self.M_core)
-            self.R_core = min(self.rhehgf(self.M_core, lc, rc, self.lums[2]), self.rhegbf(lc))
-            self.L_core = lc
+            lx = self.mc_to_lum_gb(self.M_co_core, self.GB)
+            if tau < 1:
+                lx = self.lums[2] * (lx / self.lums[2]) ** tau
+            rx = self.rzhef(self.M_core)
+            rx = min(self.rhehgf(self.M_core, lx, rx, self.lums[2]), self.rhegbf(lx))
+            self.R_core = rx
 
             # Restore the characteristic luminosities/timescales for the original stellar type.
             # 恢复恒星本身类型对应的特征光度/时标
@@ -2441,23 +2533,18 @@ class SingleStar:
             self.StellarCal()
         # TPAGB/HeHG/HeGB
         elif self.type == 6 or 8 <= self.type <= 9:
-            self.R_core = 5 * 0.0115 * np.sqrt(
-                max(1.48204e-6, (M_ch / self.M_core) ** (2 / 3) - (self.M_core / M_ch) ** (2 / 3)))
             if wd_use_modified_mestel_cooling:
-                self.L_core = 300 * self.M_core * self.zpars[14] / ((aco * 0.1) ** 1.18)
+                lx = 300 * self.M_core * self.zpars[14] / ((aco * 0.1) ** 1.18)
             else:
-                self.L_core = 635 * self.M_core * self.zpars[14] / ((aco * 0.1) ** 1.4)
+                lx = 635 * self.M_core * self.zpars[14] / ((aco * 0.1) ** 1.4)
+            rx = self.white_dwarf_radius(self.M_core)
+            self.R_core = 5 * rx
         # Compact objects.
         # 致密星
         else:
             self.R_core = self.R
-            self.L_core = 0
 
-    # ------------------------------------------------------------------------------------------------------------------
-    #             Luminosity/radius perturbations for stars with strongly reduced envelopes, except MS stars
-    #                        对于包层显著减少（星风、物质转移）的情况, 存在光度/半径扰动(主序星除外)
-    # ------------------------------------------------------------------------------------------------------------------
-    def StellarProp_perturb(self):
+        # Luminosity/radius perturbations for stars with strongly reduced envelopes, except MS stars
         if 2 <= self.type <= 9 and self.type != 7:
             if self.type >= 8:
                 mcmax = min(self.mass, 1.45 * self.mass - 0.31)
@@ -2469,22 +2556,21 @@ class SingleStar:
 
             if mu < 1.0:
                 # Luminosity perturbation.
-                # 光度的扰动
                 b = 0.002 * max(1, 2.5 / self.mass)
                 s = (1 + b ** 3) * ((mu / b) ** 3) / (1 + (mu / b) ** 3)
-                self.L = self.L_core * (self.L / self.L_core) ** s
+                self.L = lx * (self.L / lx) ** s
                 # Radius perturbation.
-                # 半径的扰动
-                if self.R <= self.R_core or mu <= 0:
+                if self.R <= rx or mu <= 0:
                     rpert = 0.0
                 else:
                     c = 0.006 * max(1, 2.5 / self.mass)
-                    q = np.log(self.R / self.R_core)
+                    q = np.log(self.R / rx)
                     fac = 0.1 / q
                     facmax = -14 / np.log10(mu)
                     fac = min(fac, facmax)
                     rpert = ((1 + c ** 3) * ((mu / c) ** 3) * (mu ** fac)) / (1 + (mu / c) ** 3)
-                self.R = self.R_core * (self.R / self.R_core) ** rpert
+                self.R = rx * (self.R / rx) ** rpert
+            self.R_core = min(self.R_core, self.R)
 
     # ------------------------------------------------------------------------------------------------------------------
     #                  Calculate mass and radius of convective envelope, and envelope gyration radius
@@ -2648,10 +2734,13 @@ class SingleStar:
 
     # A function to evaluate the lifetime to the BGB or to Helium ignition if no FGB exists. (JH 24/11/97)
     # Verified against Hurley_2000: equation 5.1(4).
-    def tbgbf(self):
-        tbgb = (self.msp[17] + self.msp[18] * self.mass0 ** 4 + self.msp[19] * self.mass0 ** (
-                    11 / 2) + self.mass0 ** 7) / (
-                       self.msp[20] * self.mass0 ** 2 + self.msp[21] * self.mass0 ** 7)
+    def tbgbf(self, mass):
+        tbgb = (
+            self.msp[17]
+            + self.msp[18] * mass**4
+            + self.msp[19] * mass**5.5
+            + mass**7
+        ) / (self.msp[20] * mass**2 + self.msp[21] * mass**7)
         return tbgb
 
     # A function to evaluate the derivitive of the lifetime to the BGB
@@ -3271,6 +3360,20 @@ class SingleStar:
 # ------------------------------------------------------------------------------------------------------------------
 #                                        Some convenient utility functions.
 # ------------------------------------------------------------------------------------------------------------------
+    @staticmethod
+    def white_dwarf_radius(mass):
+        """Return the white-dwarf radius in R_sun for a mass in M_sun."""
+        if mass <= M_ch:
+            radius = max(1e6 / R_sun, 0.0115 * np.sqrt((M_ch / mass) ** (2 / 3) - (mass / M_ch) ** (2 / 3)))
+        else:
+            radius = 1e6 / R_sun
+        radius = min(0.1, radius)
+        if mass < 0.0005:
+            radius = 0.09
+        if mass < 0.000005:
+            radius = 0.009
+        return radius
+
     # Draw a random sample from a truncated normal distribution.
     @staticmethod
     def draw_truncated_normal(mu, sigma, lower=0.0, upper=2000.0, max_iter=100):
