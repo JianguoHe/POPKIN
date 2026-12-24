@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from popkin.config.controls_default import gw_snr_parameters
+from popkin.config.model_defaults import gw_snr_parameters
 from popkin.constants import sec_per_day
 
 

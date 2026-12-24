@@ -5,9 +5,9 @@ import unittest
 import numpy as np
 from scipy.special import ndtr
 
-from popkin.config.controls_default import metallicity_range_for_pop
+from popkin.config.model_defaults import metallicity_range_for_pop
 from popkin.cosmos import Cosmos
-from popkin.utils import population_metallicity_setup
+from popkin.population.metallicity import population_metallicity_setup
 
 
 class _UnitMassPopulation:
@@ -23,16 +23,16 @@ class ContinuousCosmicMetallicityTests(unittest.TestCase):
 
     def test_cosmos_defaults_to_continuous_metallicity(self):
         self.assertIsInstance(self.metallicity_range, tuple)
-        plan = population_metallicity_setup("cosmos", metallicity_range_for_pop)
+        plan = population_metallicity_setup("cosmos")
         self.assertEqual(plan.mode, "continuous")
         self.assertEqual(plan.bounds, self.metallicity_range)
         self.assertEqual(len(plan.batches), 1)
         self.assertEqual(plan.batches[0].mode, "continuous")
         self.assertEqual(plan.batches[0].bounds, self.metallicity_range)
         self.assertIsNone(plan.batches[0].value)
-        for setting in (0.02, [0.01, 0.02], None):
+        for setting in (0.02, [0.01, 0.02], (.02, .01)):
             with self.subTest(setting=setting), self.assertRaises(ValueError):
-                population_metallicity_setup("cosmos", {"cosmos": setting})
+                population_metallicity_setup("cosmos", setting)
 
     def test_continuous_sampler_returns_positive_proposal_density(self):
         metallicity, proposal_pdf = self.cosmos.sample_metallicities(

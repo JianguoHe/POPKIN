@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from popkin.config import controls_default
+from popkin.config import MilkyWayConfig, model_defaults
 from popkin.galaxies import MilkyWay
 from popkin.galaxies.MW.birth_chemistry import (
     SOLAR_Z, YoungDiskMetallicity, _MDF_TABLE, _copula_for_radial_cdf, metallicity_marginal,
@@ -17,16 +17,36 @@ from popkin.galaxies.MW.birth_radial import DiskBirthRadialProfile, WeightedBirt
 
 
 class MilkyWayBirthModelTests(unittest.TestCase):
+    def test_configured_sfh_and_radial_priors_drive_model_and_are_copied(self):
+        default_rates = model_defaults.milky_way_disk_sfr_msun_per_year["low_alpha_disk"]
+        configured_rates = (1.9,) + (0.5,) * 12
+        fractions = (.05, .10, .35, .25, .15, .07, .03)
+        settings = MilkyWayConfig(
+            disk_star_formation_rate={"low_alpha_disk": configured_rates},
+            birth_radial_fractions={"low_alpha_disk": {(0., 1.): fractions}},
+        )
+        galaxy = MilkyWay(milky_way_config=settings, bulge_transfer_fraction=0.)
+        self.assertEqual(galaxy.low_alpha_disk.sfr_bins.tolist(), list(configured_rates))
+        self.assertEqual(galaxy.high_alpha_disk.sfr_bins.tolist(),
+                         list(model_defaults.milky_way_disk_sfr_msun_per_year["high_alpha_disk"]))
+        self.assertEqual(galaxy.config.birth_radial_fractions["low_alpha_disk"][(0., 1.)], fractions)
+        self.assertNotEqual(galaxy.low_alpha_disk.formed_mass,
+                            np.dot(default_rates, np.diff(model_defaults.milky_way_sfh_edges_gyr)) * 1e9)
+        with self.assertRaisesRegex(ValueError, "summing to one"):
+            MilkyWayConfig(birth_radial_fractions={"low_alpha_disk": {(0., 1.): (.5,) * 7}})
+        with self.assertRaisesRegex(ValueError, "13 finite non-negative"):
+            MilkyWayConfig(disk_star_formation_rate={"low_alpha_disk": (1., 2.)})
+
     def test_disk_sfh_mass_is_the_integral_of_adopted_rates(self):
         galaxy = MilkyWay(bulge_transfer_fraction=0.)
-        widths = np.diff(controls_default.milky_way_sfh_edges_gyr)
+        widths = np.diff(model_defaults.milky_way_sfh_edges_gyr)
         expected_masses = {"low_alpha_disk": 18.0189538e9,
                            "high_alpha_disk": 32.8392003e9}
         for sequence, component in (
             ("low_alpha_disk", galaxy.low_alpha_disk),
             ("high_alpha_disk", galaxy.high_alpha_disk),
         ):
-            expected = np.dot(controls_default.milky_way_disk_sfr_msun_per_year[sequence], widths) * 1e9
+            expected = np.dot(model_defaults.milky_way_disk_sfr_msun_per_year[sequence], widths) * 1e9
             self.assertAlmostEqual(component.formed_mass, expected, places=2)
             # The input rates are rounded from the full-precision FITS rebinning.
             self.assertAlmostEqual(component.formed_mass, expected_masses[sequence], delta=2e3)
@@ -37,7 +57,7 @@ class MilkyWayBirthModelTests(unittest.TestCase):
 
     def test_model_supports_13_gyr_and_overlapping_sequences(self):
         galaxy = MilkyWay()
-        self.assertEqual(controls_default.MILKY_WAY_AGE, 13.0)
+        self.assertEqual(model_defaults.MILKY_WAY_AGE, 13.0)
         self.assertAlmostEqual(galaxy.high_alpha_disk.sfr(11.5), 8.155974)
         self.assertAlmostEqual(galaxy.high_alpha_disk.sfr(12.5), 2.9456605)
         self.assertAlmostEqual(galaxy.low_alpha_disk.sfr(11.5), 0.2318311)
@@ -76,9 +96,9 @@ class MilkyWayBirthModelTests(unittest.TestCase):
                 MilkyWay(bulge_transfer_fraction=invalid)
 
     def test_disk_radial_cdf_reproduces_empirical_ring_probabilities(self):
-        edges = controls_default.milky_way_birth_radius_edges_kpc
-        for sequence, epochs in controls_default.milky_way_birth_radial_fractions.items():
-            qdf = controls_default.milky_way_disk_qdf_parameters[sequence]
+        edges = model_defaults.milky_way_birth_radius_edges_kpc
+        for sequence, epochs in model_defaults.milky_way_birth_radial_fractions.items():
+            qdf = model_defaults.milky_way_disk_qdf_parameters[sequence]
             for epoch, fractions in epochs.items():
                 profile = DiskBirthRadialProfile(edges, fractions, qdf[epoch]["hr"])
                 observed = np.diff(profile.cdf(np.asarray(edges)))
@@ -89,8 +109,8 @@ class MilkyWayBirthModelTests(unittest.TestCase):
                                            np.linspace(.01, .99, 20), atol=1e-8)
 
     def test_radial_truncation_renormalizes_inside_the_requested_domain(self):
-        edges = controls_default.milky_way_birth_radius_edges_kpc
-        fractions = controls_default.milky_way_birth_radial_fractions["low_alpha_disk"][(3., 5.)]
+        edges = model_defaults.milky_way_birth_radius_edges_kpc
+        fractions = model_defaults.milky_way_birth_radial_fractions["low_alpha_disk"][(3., 5.)]
         profile = DiskBirthRadialProfile(edges, fractions, 3.53, r_max=10.)
         self.assertEqual(profile.support[1], 10.)
         self.assertAlmostEqual(profile.cdf(10.), 1.0)
@@ -134,7 +154,7 @@ class MilkyWayBirthModelTests(unittest.TestCase):
 
     def test_user_metallicity_gradients_preserve_other_windows(self):
         sequence = "high_alpha_disk"
-        defaults = controls_default.milky_way_birth_metallicity_gradients[sequence]
+        defaults = model_defaults.milky_way_birth_metallicity_gradients[sequence]
         galaxy = MilkyWay(metallicity_gradients={sequence: {(3., 5.): .025}})
         gradients = galaxy._birth_metallicity_gradients[sequence]
         self.assertEqual(gradients[5., 7.], defaults[5., 7.])
@@ -158,7 +178,7 @@ class MilkyWayBirthModelTests(unittest.TestCase):
             self.assertGreater(model.metallicity_pdf(metal[:1]).item(), 0.)
 
     def test_disk_chemistry_matches_published_age_tables(self):
-        source = Path(__file__).with_name('data')
+        source = Path(__file__).resolve().parents[2] / 'validation' / 'galaxies' / 'data'
         histograms = defaultdict(list)
         with (source/'Disk_Birth_Metallicity_Bins.csv').open(newline='') as handle:
             for row in csv.DictReader(handle):
@@ -173,7 +193,7 @@ class MilkyWayBirthModelTests(unittest.TestCase):
                     stored = np.array(histograms.pop(key))
                     np.testing.assert_allclose(model.bins, stored[:, :2], atol=1.e-12)
                     np.testing.assert_allclose(model.probabilities, stored[:, 2], atol=1.e-10)
-                    self.assertEqual(controls_default.milky_way_birth_metallicity_gradients[
+                    self.assertEqual(model_defaults.milky_way_birth_metallicity_gradients[
                         f'{alpha}_alpha_disk'][lo, hi], float(row['target_slope_dex_per_kpc']))
                     self.assertAlmostEqual(model.probabilities @ model.bins.mean(axis=1),
                                            float(row['mean_MH']), places=7)

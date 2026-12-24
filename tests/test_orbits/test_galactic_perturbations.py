@@ -3,12 +3,15 @@
 import unittest
 
 import numpy as np
+import pytest
 from galpy.orbit import Orbit
 from galpy.potential import MWPotential2014, evaluateRforces, evaluatephitorques, evaluatezforces
 from galpy.util._load_extension_libs import load_libgalpy
 
 from popkin.galaxies.MW.potential import TIME_UNIT_GYR, galactic_orbit_potentials
 from popkin.kinematics.orbit import OrbitIntegrator
+
+pytestmark = pytest.mark.integration
 
 
 class GalacticPerturbationTests(unittest.TestCase):

@@ -1,5 +1,4 @@
 import json
-import warnings
 from collections.abc import Sequence
 from functools import cached_property
 from numbers import Real
@@ -7,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from popkin.config import controls_default
+from popkin.config import MilkyWayConfig, model_defaults
 from popkin.galaxies.MW.ISM import MolecularClouds, ColdHI, WarmHI, WarmHII, HotHII
 from popkin.galaxies.MW.component import DiskPopulation
 from popkin.population import StellarPopulationModel
@@ -41,6 +40,7 @@ class MilkyWay:
 
     def __init__(self, Z: tuple[float, float] | None = None, *,
                  population: StellarPopulationModel | None = None,
+                 milky_way_config: MilkyWayConfig | None = None,
                  bulge_transfer_fraction: float | None = None,
                  metallicity_gradients: dict | None = None):
         """Create the Milky Way model.
@@ -57,17 +57,24 @@ class MilkyWay:
                 sequence and qDF age window. Omitted windows use the defaults.
         """
         if Z is None:
-            Z = controls_default.metallicity_range_for_pop["milky_way"]
+            Z = model_defaults.metallicity_range_for_pop["milky_way"]
         if not isinstance(Z, tuple) or len(Z) != 2:
             raise ValueError("Milky Way Z must be a two-element (Z_min, Z_max) tuple")
         lo, hi = map(_metallicity_value, Z)
         if lo >= hi:
             raise ValueError("Milky Way Z must be an increasing (Z_min, Z_max) tuple")
         self._Z = (lo, hi)
+        if milky_way_config is None:
+            milky_way_config = MilkyWayConfig()
+        if not isinstance(milky_way_config, MilkyWayConfig):
+            raise TypeError("milky_way_config must be a MilkyWayConfig")
+        self.config = milky_way_config
         self._birth_sampler = None
         from .birth_chemistry import _metallicity_gradients
 
-        self._birth_metallicity_gradients = _metallicity_gradients(metallicity_gradients)
+        gradients = (milky_way_config.birth_metallicity_gradients
+                     if metallicity_gradients is None else metallicity_gradients)
+        self._birth_metallicity_gradients = _metallicity_gradients(gradients)
 
         if population is None:
             population = StellarPopulationModel()
@@ -76,10 +83,12 @@ class MilkyWay:
         self.population = population
         self.average_system_mass = self.population.average_system_mass()
 
-        self.low_alpha_disk = DiskPopulation("low_alpha_disk")
-        self.high_alpha_disk = DiskPopulation("high_alpha_disk")
+        self.low_alpha_disk = DiskPopulation(
+            "low_alpha_disk", milky_way_config.disk_star_formation_rate["low_alpha_disk"])
+        self.high_alpha_disk = DiskPopulation(
+            "high_alpha_disk", milky_way_config.disk_star_formation_rate["high_alpha_disk"])
         if bulge_transfer_fraction is None:
-            bulge_transfer_fraction = controls_default.milky_way_bulge_transfer_fraction
+            bulge_transfer_fraction = milky_way_config.bulge_transfer_fraction
         if (not isinstance(bulge_transfer_fraction, Real)
                 or isinstance(bulge_transfer_fraction, (bool, np.bool_))
                 or not 0 <= bulge_transfer_fraction <= 1):
@@ -196,8 +205,7 @@ class MilkyWay:
                               bulge_spatial_grid: tuple[int, int] = (48, 48),
                               enable_evolving_background: bool = False,
                               evolving_background_parameters: dict | None = None,
-                              seed: int = 1, catalog_spacing_kpc: float | None = None,
-                              samples_per_radius: int | None = None) -> None:
+                              seed: int = 1) -> None:
         """Prepare the Agama disk samplers and the bulge spatial table.
 
         Call once in the parent process before multiprocessing starts. For
@@ -226,8 +234,6 @@ class MilkyWay:
             evolving_background_parameters: Same growth settings as the
                 orbit integrator. Ignored with a static birth background.
             seed: Seed for calibrating the qDF and preparing its sampling proposal.
-            catalog_spacing_kpc: Deprecated; disk sampling uses the actual radius.
-            samples_per_radius: Deprecated; fixed-radius sample pools are no longer used.
 
         Each distinct low-alpha qDF starts with 50,000 global samples and
         each high-alpha qDF starts with 100,000. An inadequate draw is retried
@@ -242,10 +248,13 @@ class MilkyWay:
         """
         from .birth_sampling import _prepare_birth_sampler
 
-        if catalog_spacing_kpc is not None or samples_per_radius is not None:
-            warnings.warn("catalog_spacing_kpc and samples_per_radius are obsolete and ignored; "
-                          "disk phase space is sampled at the actual birth radius",
-                          DeprecationWarning, stacklevel=2)
+        if qdf_parameters is None:
+            qdf_parameters = {}
+        if bulge_parameters is None:
+            bulge_parameters = self.config.bulge_parameters
+        enable_evolving_background = enable_evolving_background or self.config.enable_evolving_background
+        if evolving_background_parameters is None:
+            evolving_background_parameters = self.config.evolving_background_parameters
         _prepare_birth_sampler(
             self, R_max=R_max, z_max=z_max, ro=ro, vo=vo,
             qdf_parameters=qdf_parameters, bulge_parameters=bulge_parameters,

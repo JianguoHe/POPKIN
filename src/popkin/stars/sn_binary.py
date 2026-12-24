@@ -1,7 +1,7 @@
 """Orbital response to supernovae in binary systems."""
 
 import numpy as np
-from popkin.utils import conditional_njit
+from popkin.runtime.jit import conditional_njit
 from popkin.constants import G, M_sun, R_sun, km, sec_per_year
 
 

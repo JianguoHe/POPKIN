@@ -1,104 +1,142 @@
-"""Run POPKIN from a user workspace."""
-import sys
+"""Copy this file to a working directory and run python run.py.
+
+Change MODE below, or select a mode for one run with e.g. python run.py popbin.
+Results go to data/<mode>/ next to this file. Logs go to logs/popkin.log.
+Reusing the same output names replaces earlier results.
+"""
+
+import argparse
 from pathlib import Path
-from popkin import paths
-from popkin.config.logger import info, error, warning, timer
-from popkin.config.logger import LoggerConfig
-from popkin.config.user_config import import_optional_config
+
+from popkin import BSEConfig, EvolutionConfig, MilkyWayConfig, POPBINConfig, POPSINConfig, SSEConfig, run
+
+MODE = "sse"  # "sse", "bse", "popsin" or "popbin"
+
+# For help without running a calculation, try these in a terminal.
+# python -m popkin describe fryer2012_rapid
+# python -m popkin search --mode popbin
 
 
-PROGRAM_RUNNERS = {
-    "sse": "run_sse",
-    "bse": "run_bse",
-    "popsin": "run_popsin",
-    "popbin": "run_popbin",
-}
+def make_config(mode):
+    """Build only the selected calculation. Masses are in solar masses."""
+    # Shared stellar physics. Change jit_enabled in the individual mode below.
+    config_evol = EvolutionConfig(
+        # Remnants: "fryer2012_rapid", "fryer2012_delayed", "mandel2020", "maltsev2025"
+        ccsn_remnant_prescription="maltsev2025",
+        ccsn_remnant_maltsev_fallback=0.5,  # Fallback fraction for maltsev2025
+        ccsn_kick_prescription="maxwellian",  # "zero", "maxwellian", "lognormal", "mandel2020"
+        ccsn_kick_maxwellian_sigma=217.0,     # km/s, for Maxwellian kicks
+        wind_model="merritt2026",  # "hurley2000", "belczynski2010", "merritt2026"
+        # Binary mass transfer and common-envelope evolution
+        mass_accretion_model="rotation dependent",  # Also "half accretion" or "thermal equilibrium"
+        ce_alpha=1.0,
+        ce_lambda_prescription="xl2010",  # "xl2010" or "wjl2016"
+    )
 
-
-def apply_custom_data_dir(config_name, attr_name):
-    """Apply a program-specific custom data directory if configured."""
-    config = import_optional_config(config_name)
-    if config is None:
-        warning(f"{config_name}.py not found; using default data directory")
-        return
-
-    if hasattr(config, attr_name):
-        paths.data = Path(getattr(config, attr_name))
-        info(f"Using custom data directory: {paths.data}")
-
-
-@timer("POPKIN main program", console=True)
-def main():
-    """Main program entry point."""
-    inlist = import_optional_config("inlist")
-    if inlist is None:
-        error("User config file not found: inlist.py", console=True)
-        raise ModuleNotFoundError("User config file not found: inlist.py")
-
-    info("Successfully loaded user config: inlist.py")
-
-    if not hasattr(inlist, "program"):
-        error("Missing required variable in inlist.py: program", console=True)
-        raise ValueError("Missing required variable in inlist.py: program")
-
-    program = inlist.program
-    valid_programs = list(PROGRAM_RUNNERS)
-
-    if program not in valid_programs:
-        error(
-            f"Invalid program value: {program}",
-            context={"valid": valid_programs},
-            console=True
+    # SSE — one star
+    if mode == "sse":
+        return SSEConfig(
+            jit_enabled=False,
+            mass=10.0,
+            metallicity=0.02,  # Metal mass fraction Z
+            index=10,          # Random seed for this track
+            evolution=config_evol,
         )
-        raise ValueError(f"Unknown program: {program}. Expected one of: {', '.join(valid_programs)}")
 
-    info(f"Selected program: {program}", console=True)
-
-    program_data_dirs = {
-        "sse": paths.workspaces / "data" / "sse",
-        "bse": paths.workspaces / "data" / "bse",
-        "popsin": paths.workspaces / "data" / "popsin",
-        "popbin": paths.workspaces / "data" / "popbin",
-    }
-    paths.data = program_data_dirs[program]
-
-    if program == "popsin":
-        apply_custom_data_dir("inlist_popsin", "popsin_data_dir")
-
-    if program == "popbin":
-        apply_custom_data_dir("inlist_popbin", "popbin_data_dir")
-
-    paths.data.mkdir(parents=True, exist_ok=True)
-
-    try:
-        import popkin.drivers as drivers
-
-        runner = getattr(drivers, PROGRAM_RUNNERS[program])
-        runner()
-
-        success_msg = f"{program} completed successfully"
-        info(success_msg, console=True)
-    except Exception as e:
-        error(
-            f"Program failed: {e}",
-            context={"program": program, "data_dir": str(paths.data)},
-            console=True
+    # BSE — one binary
+    if mode == "bse":
+        return BSEConfig(
+            jit_enabled=False,
+            m1=20.0, m2=2.0, metallicity=0.02,
+            period=1000.0,  # Days. Replace this line with sep=... in solar radii to use separation.
+            ecc=0.0,
+            index=2129,
+            evolution=config_evol,
         )
-        raise
+
+    # Population runs use JIT by default. For a quick test, try jit_enabled=False,
+    # environment=None, metallicity=0.02 and n_grid=20 (POPSIN) or 5 (POPBIN).
+    # For "milky_way" or "cosmos", use metallicity=None or a (Z_min, Z_max) tuple.
+    # With environment=None, use a fixed Z or a list of Z values for separate runs.
+    # The Milky Way sampler requires Agama. Keep orbits off for other environments.
+    config_mw = MilkyWayConfig(
+        enable_orbital_integration=False,
+        enable_evolving_background=False,
+        enable_bar=False,
+        enable_spiral=False,
+    )
+
+    # Both examples select black holes. If none match, no catalogue is written.
+    # To see all eligible systems, use targets=[{"filename": "all"}].
+    # Output formats include "parquet", "csv", "npy" and "hdf5".
+    # simplify_output=True also keeps initial rows, type changes and events.
+    # For present-day Galactic counts, filter the rows again and sum num.
+
+    # POPSIN — single-star population
+    if mode == "popsin":
+        return POPSINConfig(
+            jit_enabled=True,
+            environment="milky_way",
+            metallicity=None,
+            milky_way=config_mw,
+            n_grid=10_000,
+            m_range=(0.1, 150.0),
+            sampling_method="jitter",
+            sampling_seed=1,
+            parallel=4,
+            evolution=config_evol,
+            targets=[{"filename": "BH", "star": "type == 'BH'"}],
+            output_format="parquet",
+            output_columns=[
+                "index", "time", "type", "mass", "M_core", "R", "L",
+                "event", "weight", "dt", "Z", "v_kick_x", "v_kick_y", "v_kick_z",
+            ],
+        )
+
+    # POPBIN — binary population
+    if mode == "popbin":
+        return POPBINConfig(
+            jit_enabled=True,
+            environment="milky_way",
+            metallicity=None,
+            milky_way=config_mw,
+            n_grid=50,  # Cells per axis. The total number of binaries can be much larger.
+            m1_range=(0.1, 150.0),
+            m2_range=(0.1, 150.0),
+            binary_orbit_scheme="sana2012",
+            log10_period_range=(0.15, 5.5),  # log10(P/day). For "hurley2002", use sep_range.
+            sampling_method="jitter",  # "jitter" or "grid"
+            sampling_seed=1,
+            parallel=4,
+            evolution=config_evol,
+            # Both component assignments are tested, so either star can be the BH.
+            targets=[{
+                "filename": "BH",
+                "star1": "type == 'BH'",
+                "star2": "",    # e.g. "type == 'MS'"
+                "binary": "",   # e.g. "bound"
+                "events": {},   # e.g. {"binary": ["CE"]}
+            }],
+            output_format="parquet",
+            output_columns={
+                "binary": [
+                    "index", "time", "ecc", "period", "sep", "type1", "type2", "m1", "m2", "mc1", "mc2",
+                    "R1_div_RL1", "R2_div_RL2", "event", "bound", "state", "weight", "dt", "Z",
+                    "v_offset_x", "v_offset_y", "v_offset_z",
+                    "v1_offset_x", "v1_offset_y", "v1_offset_z", "v2_offset_x", "v2_offset_y", "v2_offset_z",
+                    "v1_kick_x", "v1_kick_y", "v1_kick_z", "v2_kick_x", "v2_kick_y", "v2_kick_z",
+                ],
+                "star1": [],  # Add e.g. ["R", "L"] for the first component.
+                "star2": [],
+            },
+        )
+
+    raise ValueError(f"Unknown mode {mode!r}. Choose sse, bse, popsin or popbin.")
 
 
 if __name__ == "__main__":
-    _work_dir = Path(__file__).resolve().parent
-    if str(_work_dir) not in sys.path:
-        sys.path.insert(0, str(_work_dir))
-
-    paths.workspaces = _work_dir
-    paths.logs = paths.workspaces / "logs"
-
-    LoggerConfig.setup(
-        logs_dir=paths.logs,
-        log_filename="popkin.log",
-        level="INFO",
-        also_console=True,
-    )
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", default=MODE, choices=("sse", "bse", "popsin", "popbin"))
+    config = make_config(parser.parse_args().mode)
+    output = run(config, workspace=Path(__file__).resolve().parent)
+    print(f"Output directory: {output}")

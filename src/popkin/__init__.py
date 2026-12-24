@@ -1,19 +1,8 @@
-"""POPKIN package public entry points."""
+"""Public POPKIN simulation API. Stellar kernels load when a run starts."""
+
+from .config import BSEConfig, EvolutionConfig, MilkyWayConfig, POPBINConfig, POPSINConfig, SSEConfig
+from .config.reference import describe, search
+from .drivers.workspace import run
 
 __version__ = "1.0.0"
-
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from .config import paths
-
-__all__ = ["paths"]
-
-
-def __getattr__(name):
-    if name == "paths":
-        from .config import paths
-
-        return paths
-
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__all__ = ["run", "describe", "search", "SSEConfig", "BSEConfig", "POPSINConfig", "POPBINConfig", "EvolutionConfig", "MilkyWayConfig"]

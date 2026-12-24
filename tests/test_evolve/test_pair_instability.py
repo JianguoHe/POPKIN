@@ -10,8 +10,8 @@ import numpy as np
 from popkin.stars.single_star import SingleStar
 from popkin.stars.binary_star import BinaryStar
 from popkin.stars.sn_binary import post_supernova_orbit
-from popkin.config.controls_default import M_ch, max_evolution_time_myr
-from popkin.utils import conditional_njit
+from popkin.config import EvolutionConfig, RunConfig
+from popkin.runtime.jit import conditional_njit
 
 
 @conditional_njit
@@ -109,7 +109,7 @@ class PairInstabilityTests(unittest.TestCase):
                 rows = star.data[star.data['event'] == event]
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(star.type, final_type)
-                self.assertAlmostEqual(star.data['time'][-1], max_evolution_time_myr)
+                self.assertAlmostEqual(star.data['time'][-1], RunConfig.max_evolution_time)
                 np.testing.assert_array_equal(rows['v_kick_x'], np.zeros(1))
                 if final_type == 15:
                     self.assertEqual(star.mass, 0.0)
@@ -176,7 +176,7 @@ class PairInstabilityTests(unittest.TestCase):
             self.assertTrue(all(np.isnan(binary.data[1][component + axis]) for axis in 'xyz'))
         # Complete the remaining track across integer-Gyr records.
         binary.evolve()
-        self.assertAlmostEqual(binary.time / 1e6, max_evolution_time_myr)
+        self.assertAlmostEqual(binary.time / 1e6, RunConfig.max_evolution_time)
 
     def test_massless_orbit_ignores_kick(self):
         for eccentricity in (0.0, 0.8):
@@ -199,14 +199,14 @@ class PairInstabilityTests(unittest.TestCase):
         # A CO WD crosses the destruction threshold after its initial state was set.
         for loop in (True, False):
             with self.subTest(loop=loop):
-                star = SingleStar(11, 0.02, M_ch - 0.01)
-                star.mass = M_ch
+                star = SingleStar(11, 0.02, EvolutionConfig.chandrasekhar_mass - 0.01)
+                star.mass = EvolutionConfig.chandrasekhar_mass
                 star.evolve(loop)
                 self.assertEqual(star.type, 15)
                 self.assertEqual(star.mass, 0.0)
                 if loop:
                     self.assertEqual(np.count_nonzero(star.data['event'] == b'Ia'), 1)
-                    self.assertAlmostEqual(star.data['time'][-1], max_evolution_time_myr)
+                    self.assertAlmostEqual(star.data['time'][-1], RunConfig.max_evolution_time)
                     self.assertTrue(np.all(star.data['mass'] == 0.0))
                 else:
                     self.assertEqual(star.event, 'Ia')
@@ -220,35 +220,35 @@ class PairInstabilityTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(star.type, 15)
         self.assertEqual(star.mass, 0.0)
-        self.assertAlmostEqual(star.data['time'][-1], max_evolution_time_myr)
+        self.assertAlmostEqual(star.data['time'][-1], RunConfig.max_evolution_time)
 
     def test_ia_in_disrupted_system_is_recorded(self):
         binary = BinaryStar(
-            SingleStar(11, 0.02, M_ch - 0.01), SingleStar(1, 0.02, 1.0), sep=1e4,
+            SingleStar(11, 0.02, EvolutionConfig.chandrasekhar_mass - 0.01), SingleStar(1, 0.02, 1.0), sep=1e4,
         )
         binary.star2.type = 15
         binary.star2.StellarCal()
         binary.star2.StellarProp()
         binary.process_disrupted_system()
-        binary.star1.mass = M_ch
+        binary.star1.mass = EvolutionConfig.chandrasekhar_mass
         step = binary.step
         binary.evolve_disrupted_system()
         self.assertEqual(binary.star1.data[step]['event'], b'Ia')
         self.assertEqual(binary.star1.type, 15)
         # Complete the remaining track across integer-Gyr records.
         binary.evolve()
-        self.assertAlmostEqual(binary.time / 1e6, max_evolution_time_myr)
+        self.assertAlmostEqual(binary.time / 1e6, RunConfig.max_evolution_time)
 
     def test_ia_binary_accepts_nan_kick(self):
         for exploding_index in (0, 1):
             with self.subTest(exploding_index=exploding_index):
                 stars = [SingleStar(1, 0.02, 1.0), SingleStar(1, 0.02, 1.0)]
-                stars[exploding_index] = SingleStar(11, 0.02, M_ch - 0.01)
+                stars[exploding_index] = SingleStar(11, 0.02, EvolutionConfig.chandrasekhar_mass - 0.01)
                 binary = BinaryStar(stars[0], stars[1], ecc=0.5, sep=1e4)
                 binary.save()
                 binary.update_step()
                 exploding = stars[exploding_index]
-                exploding.mass = M_ch
+                exploding.mass = EvolutionConfig.chandrasekhar_mass
                 exploding.update()
                 self.assertEqual(exploding.event, 'Ia')
                 self.assertTrue(np.isnan(exploding.v_kick).all())

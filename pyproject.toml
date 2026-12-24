@@ -47,7 +47,11 @@ photometry = [
 plots = [
     "matplotlib>=3.8",
 ]
+test = [
+    "pytest>=8.4",
+]
 dev = [
+    "pytest>=8.4",
     "gala>=1.11.0",
 ]
 
@@ -71,22 +75,14 @@ include = ["popkin*"]
 # Include data files.
 [tool.setuptools.package-data]
 popkin = [
-    "binding_energy/**/*",
+    "stars/binding_energy/wjl2016_data/*/*.dat",
 ]
 
-## Black formatting configuration (optional).
-#[tool.black]
-#line-length = 88
-#target-version = ['py38']
-#include = '\.pyi?$'
-#
-## pytest configuration (optional).
-#[tool.pytest.ini_options]
-#minversion = "7.0"
-#testpaths = ["tests"]
-#python_files = ["test_*.py", "*_test.py"]
-#
-## mypy configuration (optional).
-#[tool.mypy]
-#python_version = "3.8"
-#ignore_missing_imports = true
+[tool.pytest.ini_options]
+minversion = "8.4"
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--import-mode=importlib --strict-markers -ra"
+markers = [
+    "integration: full Milky Way birth sampling or orbit integration",
+]

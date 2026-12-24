@@ -6,7 +6,7 @@ import numpy as np
 from scipy.integrate import quad
 from scipy.special import ndtr
 
-from popkin.config import controls_default
+from popkin.config import model_defaults
 from popkin.drivers._galactic_births import galactic_step_counts
 from popkin.galaxies import MilkyWay
 from popkin.galaxies.MW.birth_chemistry import SOLAR_Z, metallicity_marginal
@@ -50,10 +50,10 @@ class GalacticPopbinTests(unittest.TestCase):
         galaxy = MilkyWay(Z=bounds)
         young = next(w for w in galaxy.population_birth_windows() if w.tau_min == 0.)
         epoch = (0., 1.)
-        edges = controls_default.milky_way_birth_radius_edges_kpc
+        edges = model_defaults.milky_way_birth_radius_edges_kpc
         profile = DiskBirthRadialProfile(
-            edges, controls_default.milky_way_birth_radial_fractions["low_alpha_disk"][epoch],
-            controls_default.milky_way_disk_qdf_parameters["low_alpha_disk"][epoch]["hr"],
+            edges, model_defaults.milky_way_birth_radial_fractions["low_alpha_disk"][epoch],
+            model_defaults.milky_way_disk_qdf_parameters["low_alpha_disk"][epoch]["hr"],
         )
         lo, hi = np.log10(np.array(bounds) / SOLAR_Z)
 

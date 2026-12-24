@@ -1,1104 +1,649 @@
-# controls_default.py - Default control parameters file
-
-# User configuration files:
-#   inlist.py        : Shared runtime, metallicity, population, sampling, and physics settings
-#   inlist_sse.py    : Single-star evolution initial conditions and output settings
-#   inlist_bse.py    : Binary-star evolution initial conditions and output settings
-#   inlist_popsin.py : Single-star population sampling, targets, and output settings
-#   inlist_popbin.py : Binary population sampling, targets, and output settings
-#
-# Drivers load defaults, then inlist.py, then the selected program's inlist file.
-# For driver settings, later files override earlier values with the same name.
-# Parameter groups describe their purpose; follow each group's configuration-file hint.
-
-# ==================================================================================================================
-#                                              Program runtime configuration
-# ==================================================================================================================
-# User config: inlist.py
-
-# Evolution program type:
-# - 'sse':     Single Star Evolution
-# - 'bse':     Binary Star Evolution
-# - 'popsin':  Single Population Synthesis
-# - 'popbin':  Binary Population Synthesis
-program: str = 'sse'
-
-# Whether to use numba.jit decorator for acceleration. Recommended for binary population synthesis.
-jit_enabled: bool = False
-
-# Number of parallel processes. Only used in population synthesis.
-parallel: int = 4
-
-# Maximum number of evolution steps (also the capacity of the track arrays).
-max_evolution_steps: int = 20000
-
-# Maximum evolution time [unit: Myr]
-# Applies to SSE, BSE, POPSIN, and POPBIN, including runs without an environment.
-# The default of 13000 Myr matches the adopted Milky Way age.
-# Environmental processing also depends on the selected environment's
-# formation history and supported age range.
-max_evolution_time_myr: float = 13000.0
-
-# Maximum timestep for compact stars (WD/NS/BH), in Myr.
-compact_star_max_timestep: float = 200.0
-
-# Approximate target fractional stellar-radius change per timestep.
-radial_change_fraction: float = 0.1
-
-# ==================================================================================================================
-#                                                    Stellar metallicity
-# ==================================================================================================================
-# User config: inlist.py
-
-# Metallicity for standalone single/binary evolution only.
-Z: float = 0.02
-
-# Metallicity configuration for population synthesis.
-# milky_way: requires a (Z_min, Z_max) tuple for Galactic birth metallicities.
-# cosmos: requires a tuple and continuously samples birth Z within its bounds.
-# None: a scalar or list selects the discrete Z tracks to evolve.
-# An omitted environment key uses its default setting below.
-metallicity_range_for_pop: dict[str | None, float | tuple[float, float] | list[float]] = {
-    "milky_way": (0.0001, 0.06),
-    "cosmos": (0.0001, 0.03),
-    None: [0.01, 0.02, 0.03],
-}
-
-# Supported metallicity interval of the stellar-evolution fits used by all
-# population-synthesis environments. Values outside this interval are clipped
-# to the nearest boundary before POPSIN/POPBIN evolution.
-population_evolution_Z_min: float = 0.0001
-population_evolution_Z_max: float = 0.03
-
-# ==================================================================================================================
-#                                             Stellar population models
-# ==================================================================================================================
-
-# --------------------------------------------------
-# Common population settings
-# User config: inlist.py
-# --------------------------------------------------
-
-# Initial mass function:
-# - 'kroupa1993':
-# - 'kroupa2002':                 increased proportion of stars above 1 M_sun compared to kroupa1993
-# - 'weisz2015':                  Weisz et al. (2015) three-segment IMF for the Andromeda Galaxy (M31)
-imf_scheme: str = 'kroupa2002'
-
-# Fraction of systems treated as binaries at a given primary mass:
-# - 'offner2023': POPKIN fit to the total multiplicity fractions in Offner et al. (2023), Table 1.
-# - 'haaften2013': van Haaften et al. (2013), f_b = clip(0.5 + 0.25 * log10(M1/M_sun), 0, 1).
-# - float: constant fraction in [0, 1].
-binary_fraction: str | float = 'offner2023'
-
-# --------------------------------------------------
-# Binary population settings
-# User config: inlist.py
-# Distribution support and coefficients: controls_default.py
-# --------------------------------------------------
-
-# Initial binary mass-ratio distribution, q = M_secondary / M_primary:
-# - 'uniform': uniform in q; also uniform in secondary mass at fixed primary mass
-binary_mass_ratio_scheme: str = 'uniform'
-
-# Initial binary eccentricity distribution model:
-# - 'zero':                       zero distribution, assumes initial circular orbit, no eccentricity
-# - 'uniform':                    uniform distribution p(e)=1
-# - 'thermal':                    thermal distribution p(e)=2e
-binary_ecc_scheme: str = 'zero'
-
-# Initial binary orbit model:
-# - 'hurley2002': distribution in orbital semi-major axis (sampling window: sep_range)
-# - 'sana2012':   distribution in log10 orbital period (sampling window: log10_P_range)
-binary_orbit_scheme: str = 'sana2012'
-
-# Configuration source: controls_default.py (read directly by parameter-space builders).
-# These limits define the full orbital distributions used to normalize weights.
-# To select a sampling window, set log10_P_range or sep_range in inlist_popbin.py.
-
-# Sana2012 period distribution
-# Minimum log10(P / day)
-log10_P_min: float = 0.15
-
-# Maximum log10(P / day)
-log10_P_max: float = 5.5
-
-# Power-law index for orbital period distribution in log space
-log10_P_index: float = -0.55
-
-# Hurley2002 separation distribution
-# Minimum orbital semi-major axis [unit: R_sun]
-sep_min: float = 3.0
-
-# Maximum orbital semi-major axis [unit: R_sun]
-sep_max: float = 10000.0
-
-# ==================================================================================================================
-#                                               Population environment
-# ==================================================================================================================
-
-# --------------------------------------------------
-# Environment selection
-# User config: inlist.py
-# --------------------------------------------------
-
-# Environment used to interpret and weight the evolved stellar population:
-#
-# Options:
-#   None:           evolve the population without an environment
-#   'milky_way':    milky Way formation history and spatial distribution
-#   'cosmos':       evolution tracks for cosmological event-rate post-processing
-#
-# Planned:
-#   'm31':          M31 formation history and spatial distribution
-#   'star_cluster': star-cluster population and event statistics
-population_environment: str | None = 'milky_way'
-
-# --------------------------------------------------
-# Environment output columns
-# User config: inlist.py
-# --------------------------------------------------
-
-# Shared by POPSIN and POPBIN. The selected environment's columns are appended
-# to the base output columns. None adds no environment columns.
-# Set an environment's list to [] to omit its columns from the output.
-# Only the Milky Way environment currently provides these fields.
-population_environment_columns: dict[str, list[str]] = {
-    'milky_way': [
-        'rate', 'num',
-        'origin', 'ini_x', 'ini_y', 'ini_z', 'ini_rho', 'ini_phi', 'ini_dist',
-        'ini_vR', 'ini_vT', 'ini_vz',
-    ],
-    "cosmos": [],
-}
-
-# Milky Way environment output-column reference
-#
-# Column            Type       Unit                         Physical meaning
-# rate              float      yr^-1                        System formation rate represented by this row
-# tau_min, tau_max  float      Gyr                          Assigned birth-window bounds (also included when origin is selected)
-# num               float      --                           Expected number of systems represented by this row
-# origin            string     --                           Galactic birth component: 'low_alpha_disk', 'high_alpha_disk', or 'bulge'
-# ini_x             float      kpc                          Initial Galactocentric Cartesian x coordinate
-# ini_y             float      kpc                          Initial Galactocentric Cartesian y coordinate
-# ini_z             float      kpc                          Initial Galactocentric Cartesian z coordinate
-# ini_rho           float      kpc                          Initial Galactocentric cylindrical radius
-# ini_phi           float      rad                          Initial Galactocentric azimuth
-# ini_dist          float      kpc                          Initial distance from the Sun
-# ini_vR            float      km s^-1                      Initial Galactocentric radial velocity
-# ini_vT            float      km s^-1                      Initial Galactocentric tangential velocity
-# ini_vz            float      km s^-1                      Initial Galactocentric vertical velocity
-#
-# rate includes the grid-point weight and is calculated from the Galactic
-# star-formation history. POPSIN and POPBIN count forward timesteps in the
-# assigned 1 Gyr birth window [tau_min, tau_max); rate is zero outside it.
-# POPSIN also assigns zero present-day count to a fully disrupted star;
-# explicitly requested transient events can still appear as track records.
-# num = rate * dt * 1e6, with dt in Myr and rate in yr^-1.
-# Initial positions use galpy's left-handed Galactocentric coordinate system;
-# the rotation direction aligns with Galactic rotation, and the Sun is at
-# (8.0, 0.0, 0.0208) kpc in this frame.
-
-# ==================================================================================================================
-#                                               Galactic configuration
-# ==================================================================================================================
-# User config: inlist.py
-
-# Adopted Milky Way age [unit: Gyr].
-# The Milky Way birth model supports stellar ages from 0 to 13 Gyr.
-# Changing this value alone does not update the model's age limits.
-#
-# Note:
-#     Modification not recommended
-MILKY_WAY_AGE: float = 13.0
-
-# Evolve the axisymmetric background, normalized to MWPotential2014 today.
-# Disk birth qDFs use a snapshot at each age-window midpoint, even without
-# orbit integration. If orbits are integrated, they use the continuous field.
-enable_evolving_background: bool = False
-
-# The disk grows and shifts from compact to extended over (growth_start_gyr, 0).
-# The halo keeps its shape and grows in two stages, separated by halo_break_gyr.
-# Before growth starts the potential is fixed. Times are lookback times in Gyr.
-# The early disk/halo fractions are the milder-growth reference; the
-# 0.20/0.40 comparison was motivated by Wagg et al. (2026), Appendix A.
-# The compact Miyamoto–Nagai scale is a model choice motivated by inside-out growth.
-milky_way_evolving_background_parameters: dict = {
-    "growth_start_gyr": 12.0,
-    "halo_break_gyr": 9.0,
-    "disk_initial_mass_fraction": 0.45,
-    "halo_initial_amplitude_fraction": 0.65,
-    "halo_break_amplitude_fraction": 0.88,
-    "compact_disk_scale_kpc": 1.95,
-}
-
-# Piecewise-constant disk SFRs in 1 Gyr lookback-time bins [Msun/yr].
-# The disk rates are the adopted Imig et al. (2025) initial-mass histories,
-# rebinned to 1 Gyr; the low-alpha 0-1 Gyr bin uses the Zasowski et al. (2025)
-# recent-SFR extension. Their integrals are the formed (initial) stellar masses.
-# For both sequences, formed mass assigned to ages >13 Gyr is spread
-# uniformly over 11–13 Gyr before the bulge transfer.
-# These rates set the formed-mass normalization independently of the revised
-# within-window chemistry; they are not inferred from the normalized MDFs.
-# These are formation rates, not present-day surviving stellar masses.
-milky_way_sfh_edges_gyr: tuple[float, ...] = tuple(float(t) for t in range(14))
-milky_way_disk_sfr_msun_per_year: dict[str, tuple[float, ...]] = {
-    "low_alpha_disk": (
-        1.9000000, 0.1212963, 0.6772725, 1.8130540, 2.5807780, 2.6693740,
-        2.9672860, 2.9664050, 0.8620136, 0.8620136, 0.2285824, 0.2318311,
-        0.1390470,
-    ),
-    "high_alpha_disk": (
-        0.0, 0.0, 0.0, 0.1816850, 0.2946460, 0.9115793, 1.6430110,
-        2.0633520, 3.5442750, 3.5442750, 6.6090810, 8.1559740, 5.8913210,
-    ),
-}
-
-# Birth-radius ring edges [kpc] and target formed-mass fractions. The qDF
-# supplies the calibrated shape within each ring; a truncated Gamma(k=2)
-# supplies a preliminary profile before the catalogs are built. The targets
-# use Ratcliffe et al. (2026) as a birth-radius prior. Low-alpha 0–1 Gyr
-# uses Elia et al. (2022). Low-alpha 11–13 Gyr and high-alpha 3–5 Gyr
-# borrow the adjacent profiles below. Their zero fractions are model inputs.
-# Low-alpha 3–5 Gyr adjusts the prior to fit the present-day radius–MDF
-# comparison; the base qDF scale length still comes from the prior.
-# See Disk_Imig_Joint_Response_Results.md for the orbit-based checks.
-milky_way_birth_radius_edges_kpc: tuple[float, ...] = (0., 2., 4., 6., 8., 10., 12., 25.)
-milky_way_birth_radial_fractions: dict = {
-    "low_alpha_disk": {
-        (0., 1.): (0.0440859, 0.1082277, 0.3939392, 0.2618816, 0.1381724, 0.0340572, 0.0196361),
-        (1., 3.): (0.0207514, 0.1048324, 0.1523201, 0.1495447, 0.1942837, 0.1945890, 0.1836787),
-        (3., 5.): (0.1077387630, 0.3024410137, 0.1649051149, 0.1822473792, 0.1569953153, 0.0476874314, 0.0379849825),
-        (5., 7.): (0.1946340, 0.2972335, 0.2397686, 0.1299284, 0.0717510, 0.0509789, 0.0157058),
-        (7., 9.): (0.3146362, 0.3512166, 0.2160480, 0.0826005, 0.0260674, 0.0087304, 0.0007009),
-        (9., 11.): (0.5971532, 0.3174811, 0.0793069, 0.0060588, 0., 0., 0.),
-        (11., 13.): (0.5971532, 0.3174811, 0.0793069, 0.0060588, 0., 0., 0.),
-    },
-    "high_alpha_disk": {
-        (3., 5.): (0., 0.1377135, 0.4442632, 0.2063088, 0.1603683, 0.0513463, 0.),
-        (5., 7.): (0., 0.1377135, 0.4442632, 0.2063088, 0.1603683, 0.0513463, 0.),
-        (7., 9.): (0.0755508, 0.3016411, 0.3240272, 0.1831314, 0.0944116, 0.0207028, 0.0005352),
-        (9., 11.): (0.3127911, 0.3855770, 0.2179775, 0.0660770, 0.0157713, 0.0018061, 0.),
-        (11., 13.): (0.4476750, 0.4167261, 0.1260492, 0.0095497, 0., 0., 0.),
-    },
-}
-
-# Target birth [M/H] gradients in dex/kpc, by chemical sequence and qDF age window.
-# For the youngest low-alpha window this is the slope of the analytic mean
-# [M/H] at fixed R. In other windows the sampler fits the Gaussian copula
-# to this slope using the actual radial CDF and MDF; the marginals stay fixed.
-milky_way_birth_metallicity_gradients: dict = {
-    "low_alpha_disk": {
-        (0., 1.): -0.074,
-        (1., 3.): -0.041,
-        (3., 5.): -0.060,
-        (5., 7.): -0.054,
-        (7., 9.): -0.0352,
-        (9., 11.): -0.01995,
-        (11., 13.): -0.0183,
-    },
-    "high_alpha_disk": {
-        (3., 5.): -0.02275,
-        (5., 7.): -0.036,
-        (7., 9.): -0.0396,
-        (9., 11.): -0.009975,
-        (11., 13.): -0.00915,
-    },
-}
-
-# Milky Way birth phase-space model. Disk populations are named by their
-# chemical sequences (low/high alpha), not by a geometric thin/thick split.
-# Each age-window entry gives qDF parameters: hr, hsr, and hsz in kpc;
-# sr and sz in km/s at the reference radius ro=8 kpc. hr is fitted to the
-# starting birth-radius profile (Ratcliffe et al. 2026; Elia et al. 2022 for
-# low-alpha 0-1 Gyr), before radial reweighting. The youngest low-alpha sr/sz are guided by Zhou et al.
-# (2025). The older low-alpha and high-alpha sz values were selected against
-# present-day disk heights in the evolving model (see the calibration notes).
-# hsr and hsz remain independently configurable per age window;
-# the fiducial model sets both to 10 kpc because their age trends are not
-# constrained by the adopted birth-radius data.
-milky_way_disk_qdf_parameters: dict = {
-    "low_alpha_disk": {
-        (0.0, 1.0): {"hr": 3.06, "sr": 7.0, "sz": 4.0, "hsr": 10.0, "hsz": 10.0},
-        (1.0, 3.0): {"hr": 4.96, "sr": 9.1, "sz": 16.0, "hsr": 10.0, "hsz": 10.0},
-        (3.0, 5.0): {"hr": 3.53, "sr": 13.4, "sz": 20.0, "hsr": 10.0, "hsz": 10.0},
-        (5.0, 7.0): {"hr": 2.31, "sr": 17.7, "sz": 22.0, "hsr": 10.0, "hsz": 10.0},
-        (7.0, 9.0): {"hr": 1.68, "sr": 22.0, "sz": 22.0, "hsr": 10.0, "hsz": 10.0},
-        (9.0, 11.0): {"hr": 0.97, "sr": 22.0, "sz": 22.0, "hsr": 10.0, "hsz": 10.0},
-        (11.0, 13.0): {"hr": 0.97, "sr": 22.0, "sz": 22.0, "hsr": 10.0, "hsz": 10.0},
-    },
-    "high_alpha_disk": {
-        (3.0, 5.0): {"hr": 3.05, "sr": 36.0, "sz": 36.0, "hsr": 10.0, "hsz": 10.0},
-        (5.0, 7.0): {"hr": 3.05, "sr": 36.0, "sz": 36.0, "hsr": 10.0, "hsz": 10.0},
-        (7.0, 9.0): {"hr": 2.47, "sr": 36.0, "sz": 36.0, "hsr": 10.0, "hsz": 10.0},
-        (9.0, 11.0): {"hr": 1.58, "sr": 36.0, "sz": 36.0, "hsr": 10.0, "hsz": 10.0},
-        (11.0, 13.0): {"hr": 1.18, "sr": 36.0, "sz": 36.0, "hsr": 10.0, "hsz": 10.0},
-    },
-}
-
-# Fraction of all high-alpha formed mass at 12–13 Gyr assigned to the bulge
-# tracer. The input disk tables above describe the parent before this transfer.
-# The maximum fraction depends on how much parent mass each tracer annulus needs.
-# Set to 0 to keep all of the mass in the disks.
-milky_way_bulge_transfer_fraction: float = 0.5
-
-# Lowered-isothermal bulge birth model. sigma is in km/s; cutoff_radius is in kpc.
-milky_way_bulge_parameters: dict = {"sigma": 100.0, "cutoff_radius": 5.0}
-
-
-# ==================================================================================================================
-#                                             Orbit integration configuration
-# ==================================================================================================================
-# User config: inlist.py
-
-# Whether to integrate Galactic orbits for POPSIN and POPBIN.
-# Requires population_environment='milky_way'; skipped with None or 'cosmos'.
-# When enabled, columns selected in info_orbit are appended automatically:
-# - POPSIN: unprefixed column names for the single star (for example, x or v_pec).
-# - POPBIN: unprefixed names for the binary (for example, x or v_pec), plus
-#   star1_ and star2_ prefixes for the components (for example, star1_x).
-# Coordinate definitions and available quantities are listed below.
-enable_orbital_integration: bool = False
-
-# Optional orbit perturbations, independent of the Galactic background above.
-enable_smbh: bool = False                   # Galactic Center supermassive black hole (Sgr A*)
-enable_galactic_bar: bool = False
-enable_galactic_spiral: bool = False
-
-# Bar growth and thickening windows are (older, younger) lookback times in Gyr.
-# Angle is measured from the Sun–centre line in galpy's positive phi direction.
-# The thin-bar force ratio is max |F_phi| / |F_R,background| at z=0, 0.2–4 kpc.
-milky_way_bar_parameters: dict = {
-    "half_length_kpc": 5.0,
-    "angle_deg": 28.0,
-    "pattern_speed_kms_kpc": 39.0,
-    "radial_softening_kpc": 0.50,
-    "thin_softening_kpc": 0.18,
-    "thick_softening_kpc": 0.50,
-    "force_ratio": 0.20,
-    "growth_gyr": (9.0, 8.0),
-    "thickening_gyr": (8.0, 7.0),
-}
-
-# Each spiral episode is (peak lookback Gyr, pattern speed km/s/kpc, reference
-# phase rad at t=0 and R=8 kpc). Width is the Gaussian standard deviation in
-# Gyr. The force ratio is normalized at the peak in the midplane at 8 kpc.
-milky_way_spiral_parameters: dict = {
-    "arms": 4,
-    "pitch_angle_deg": 15.0,
-    "radial_scale_kpc": 7.0,
-    "vertical_scale_kpc": 0.30,
-    "width_gyr": 0.35,
-    "force_ratio": 0.01,
-    "episodes": ((7.5, 38.0, 0.25), (4.5, 30.0, 1.12), (1.5, 24.0, 2.10)),
-}
-
-# Orbit output object attributes
-#
-# Galactocentric (left-handed system in galpy, rotation direction aligns with Galactic rotation, Sun at [8,0,0.0208] kpc):
-#   x, y, z           : cartesian coordinates
-#   rho, phi          : galactocentric radial distance, azimuthal angle
-#   vx, vy, vz        : velocities
-#   vR, vT            : radial/tangential velocities (cylindrical)
-#
-# Velocity:
-#   v, v_circ, v_esc  : total, circular, escape velocity
-#   v_pec, v_pec_i    : peculiar, initial peculiar velocity
-#
-# Galactic (heliocentric, origin at Sun, +x toward GC, +z toward b=90°):
-#   l, b              : longitude, latitude
-#   dist              : distance from Sun
-#   pm_l, pm_b        : proper motion components
-#   v_radial          : radial velocity
-#   helioX/Y/Z, U/V/W : coordinates and velocities
-#
-# ICRS (equatorial, solar system barycenter):
-#   ra, dec           : right ascension, declination
-#   pm_ra, pm_dec     : proper motion components
-info_orbit: dict = {
-    # Galactocentric Cartesian/cylindrical coordinates
-    'Galactocentric': ['x', 'y', 'z', 'rho', 'phi', 'vx', 'vy', 'vz', 'vR', 'vT'],
-
-    # Galactocentric velocity derivatives
-    'velocity': ['v', 'v_circ', 'v_esc', 'v_pec', 'v_pec_i'],
-
-    # Galactic coordinates (heliocentric)
-    'Galactic': ['l', 'b', 'dist', 'pm_l', 'pm_b', 'v_radial', 'helioX', 'helioY', 'helioZ', 'U', 'V', 'W'],
-
-    # ICRS sky coordinates (heliocentric)
-    'ICRS': ['ra', 'dec', 'pm_ra', 'pm_dec'],
-}
-
-# ==================================================================================================================
-#                                      Gravitational wave calculation configuration
-# ==================================================================================================================
-# User config: inlist.py
-
-# Whether to calculate gravitational-wave signal-to-noise ratios for compact binaries in POPBIN.
-# Requires population_environment='milky_way'; skipped with None or 'cosmos'.
-enable_gw_snr: bool = False
-
-# LEGWORK settings. Supply just the keys you want to override in inlist.py.
-# Use "auto" for the detector default duration, arm length or confusion noise.
-# Set confusion_noise to None to turn off the foreground.
-# A custom instrument (instrument="custom") requires custom_psd.
-gw_snr_parameters: dict = {
-    "instrument": "LISA",
-    "t_obs_yr": 4.0,
-    "arm_length_m": 2.5e9,
-    "confusion_noise": "robson19",
-    "custom_psd": None,
-    "approximate_R": False,
-    "interpolate_g": False,
-    "interpolate_sc": True,
-}
-
-# Additional POPBIN output columns, appended automatically when enabled:
-#
-# Column            Type       Unit                         Physical meaning
-# gw_snr            float      --                           GW SNR using the initial distance (ini_dist)
-# gw_snr_orbit      float      --                           GW SNR using the orbit-integrated distance (dist)
-#
-# gw_snr_orbit is added only when enable_orbital_integration=True.
-# Include dist in info_orbit when using both orbit integration and GW SNR.
-
-# ==================================================================================================================
-#                                      Initial conditions for stellar evolution
-# ==================================================================================================================
-
-# --------------------------------------------------
-# Common evolution settings
-# User config: inlist.py
-# --------------------------------------------------
-
-# Initial stellar spin model:
-# - 'fitting': applies to single stars and both components of binaries
-#   (SSE, BSE, POPSIN, and POPBIN), using the Hurley et al. (2000) fitting formula.
-# - 'spin-orbit-resonance': applies to binaries only (BSE and POPBIN).
-#   Sets both initial stellar spin angular frequencies equal to the orbital
-#   angular frequency (synchronous rotation).
-ini_spin_scheme: str = 'fitting'
-
-# --------------------------------------------------
-# Single-star evolution
-# User config: inlist_sse.py
-# --------------------------------------------------
-
-# Initial stellar mass [unit: M_sun]
-mass: float = 1.0
-
-# Stellar type, range 0-14
-star_type: int = 1
-
-# Random number seed
-index_sse: int = 10
-
-# --------------------------------------------------
-# Binary-star evolution
-# User config: inlist_bse.py
-# --------------------------------------------------
-
-# Initial mass of primary star [unit: M_sun]
-m1: float = 10.0
-
-# Initial mass of secondary star [unit: M_sun]
-m2: float = 5.0
-
-# Binary orbital period [unit: days]. If None, sep is used.
-period: float | None = None
-
-# Binary orbital semi-major axis [unit: R_sun]. If None, period is used.
-sep: float | None = None
-
-# Binary eccentricity, range [0, 1)
-ecc: float = 0.0
-
-# Type of primary star, range 0-14
-type1: int = 1
-
-# Type of secondary star, range 0-14
-type2: int = 1
-
-# Random number seed
-index_bse: int = 10
-
-# ==================================================================================================================
-#                                Initial parameter-space sampling for population synthesis
-# ==================================================================================================================
-
-# --------------------------------------------------
-# Common sampling settings
-# User config: inlist.py
-# --------------------------------------------------
-
-# Initial parameter-space sampling method:
-# - 'grid':   fixed coordinate grid; includes both endpoints when n_grid > 1
-# - 'jitter': one uniformly random coordinate point inside each sampling cell
-parameter_space_sampling_method: str = 'grid'
-
-# Random seed for jitter sampling and random binary eccentricities.
-# Use a non-negative integer for reproducibility, or None for fresh random draws.
-parameter_space_random_seed: int | None = 1
-
-# --------------------------------------------------
-# Single-star population sampling
-# User config: inlist_popsin.py
-# --------------------------------------------------
-
-# Number of grid points for evolution (single stars)
-n_grid_popsin: int = 10000
-
-# Stellar mass range [unit: M_sun], allowed range: [0.1, 100.0]
-m_range: tuple[float, float] = (0.1, 100.0)
-
-# --------------------------------------------------
-# Binary-star population sampling
-# User config: inlist_popbin.py
-# --------------------------------------------------
-
-# Number of primary-mass and orbital grid points; maximum companion-grid size.
-n_grid_popbin: int = 50
-
-# Mass range of primary star [unit: M_sun], allowed range: [0.1, 100.0]
-m1_range: tuple[float, float] = (0.1, 150.0)
-
-# Mass range of secondary star [unit: M_sun], allowed range: [0.1, 100.0]
-m2_range: tuple[float, float] = (0.1, 150.0)
-
-# Logarithmic orbital period range [unit: days]
-log10_P_range: tuple[float, float] = (0.15, 5.5)
-
-# Orbital semi-major axis range [unit: R_sun]
-sep_range: tuple[float, float] = (3.0, 10000.0)
-
-# ==================================================================================================================
-#                                             Evolution output configuration
-# ==================================================================================================================
-# User config: inlist_sse.py / inlist_bse.py / inlist_popsin.py / inlist_popbin.py
-
-# SSE program output columns
-sse_output_columns: list = [
-    'time', 'type', 'mass', 'M_core', 'R', 'R_core', 'L',
-    'M_conv_env', 'R_conv_env', 'spin', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
-    'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'
-]
-
-# SSE output-column reference
-#
-# The following columns describe the processed output of the SSE program.
-# Numerical quantities are output as floats, while type and event are output as strings.
-#
-# Column            Type       Unit                         Physical meaning
-# time              float      Myr                          Evolutionary time
-# type              string     --                           Stellar type:
-#                                                               'MS', 'HG', 'GB', 'CHeB', 'EAGB', 'TPAGB'                                                             
-#                                                               'HeMS', 'HeHG', 'HeGB'
-#                                                               'HeWD', 'COWD', 'ONeWD', 'NS', 'BH'
-#                                                               'massless'                                                     
-# mass              float      M_sun                        Current stellar mass
-# M_core            float      M_sun                        Core mass
-# R                 float      R_sun                        Stellar radius used in the evolution
-# R_core            float      R_sun                        Core radius
-# L                 float      L_sun                        Stellar luminosity
-# M_conv_env        float      M_sun                        Convective-envelope mass
-# R_conv_env        float      R_sun                        Convective-envelope radius
-# spin              float      yr^-1                        Stellar angular velocity
-# Teff              float      K                            Effective temperature
-# event             string     --                           Evolutionary event label:
-#                                                               'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia' or empty if no event
-# v_kick_x          float      km s^-1                      Natal-kick velocity component along the x-axis
-# v_kick_y          float      km s^-1                      Natal-kick velocity component along the y-axis
-# v_kick_z          float      km s^-1                      Natal-kick velocity component along the z-axis
-# mdot              float      M_sun yr^-1                  Total stellar mass-change rate
-# mdot_wind         float      M_sun yr^-1                  Mass-change rate due to stellar winds
-# mdot_mt           float      M_sun yr^-1                  Mass-change rate due to mass transfer
-# jspin             float      M_sun R_sun^2 yr^-1          Stellar spin angular momentum
-# jdot              float      M_sun R_sun^2 yr^-2          Total spin-angular-momentum change rate
-# jdot_wind         float      M_sun R_sun^2 yr^-2          Contribution from stellar winds
-# jdot_tide         float      M_sun R_sun^2 yr^-2          Contribution from tidal interactions
-# jdot_mt           float      M_sun R_sun^2 yr^-2          Contribution from mass transfer
-# jdot_mb           float      M_sun R_sun^2 yr^-2          Contribution from magnetic braking
-#
-# Note:
-#   Stellar types are internally represented by numerical type codes, but are
-#   converted to the strings listed above in the processed SSE output.
-#   The kick velocity of single star could in the arbitrary reference frame.
-
-
-# BSE program output columns
-bse_output_columns: list = [
-    'time', 'ecc', 'period', 'sep', 'type1', 'type2', 'm1', 'm2', 'mc1', 'mc2',
-    'R1_div_RL1', 'R2_div_RL2', 'event', 'bound', 'state', 'v_offset_x', 'v_offset_y', 'v_offset_z',
-    'v1_offset_x', 'v1_offset_y', 'v1_offset_z', 'v2_offset_x', 'v2_offset_y', 'v2_offset_z',
-    'v1_kick_x', 'v1_kick_y', 'v1_kick_z', 'v2_kick_x', 'v2_kick_y', 'v2_kick_z',
-    'jorb', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_gr', 'edot', 'edot_wind', 'edot_tide', 'edot_gr',
-]
-
-# BSE output-column reference
-#
-# The following columns describe the processed output of the BSE program.
-# Numerical quantities are output as floats, type1/type2, event, and state are
-# output as strings, and bound is output as a boolean.
-#
-# Column            Type       Unit                         Physical meaning
-# time              float      Myr                          Evolutionary time
-# ecc               float      --                           Orbital eccentricity
-# period            float      day                          Orbital period
-# sep               float      R_sun                        Orbital semi-major axis
-# type1             string     --                           Current type of star 1 (the primary); see the SSE reference for labels
-# type2             string     --                           Current type of star 2 (the secondary); see the SSE reference for labels
-# m1                float      M_sun                        Current mass of star 1
-# m2                float      M_sun                        Current mass of star 2
-# mc1               float      M_sun                        Core mass of star 1
-# mc2               float      M_sun                        Core mass of star 2
-# R1_div_RL1        float      --                           Radius of star 1 divided by its Roche-lobe radius
-# R2_div_RL2        float      --                           Radius of star 2 divided by its Roche-lobe radius
-# event             string     --                           Binary-evolution event label:
-#                                                               'CE', 'RLOF begin', 'RLOF end', 'merge', 'disrupt', or empty if no event
-# bound             bool       --                           True for a bound orbit (0 <= ecc < 1)
-# state             string     --                           Current binary state: 'detached', 'semidetached', 'contact', or 'disrupted'
-# v_offset_x        float      km s^-1                      x component of the post-SN center-of-mass velocity of a bound binary
-# v_offset_y        float      km s^-1                      y component of the post-SN center-of-mass velocity of a bound binary
-# v_offset_z        float      km s^-1                      z component of the post-SN center-of-mass velocity of a bound binary
-# v1_offset_x       float      km s^-1                      x component of the post-disruption runaway velocity of star 1
-# v1_offset_y       float      km s^-1                      y component of the post-disruption runaway velocity of star 1
-# v1_offset_z       float      km s^-1                      z component of the post-disruption runaway velocity of star 1
-# v2_offset_x       float      km s^-1                      x component of the post-disruption runaway velocity of star 2
-# v2_offset_y       float      km s^-1                      y component of the post-disruption runaway velocity of star 2
-# v2_offset_z       float      km s^-1                      z component of the post-disruption runaway velocity of star 2
-# v1_kick_x         float      km s^-1                      x component of the natal kick received by star 1
-# v1_kick_y         float      km s^-1                      y component of the natal kick received by star 1
-# v1_kick_z         float      km s^-1                      z component of the natal kick received by star 1
-# v2_kick_x         float      km s^-1                      x component of the natal kick received by star 2
-# v2_kick_y         float      km s^-1                      y component of the natal kick received by star 2
-# v2_kick_z         float      km s^-1                      z component of the natal kick received by star 2
-# jorb              float      M_sun R_sun^2 yr^-1          Orbital angular momentum
-# jdot              float      M_sun R_sun^2 yr^-2          Total orbital-angular-momentum change rate
-# jdot_wind         float      M_sun R_sun^2 yr^-2          Contribution from stellar winds
-# jdot_tide         float      M_sun R_sun^2 yr^-2          Contribution from tidal interactions
-# jdot_mt           float      M_sun R_sun^2 yr^-2          Contribution from non-conservative mass transfer
-# jdot_gr           float      M_sun R_sun^2 yr^-2          Contribution from gravitational-wave radiation
-# edot              float      yr^-1                        Total eccentricity change rate
-# edot_wind         float      yr^-1                        Contribution from stellar winds
-# edot_tide         float      yr^-1                        Contribution from tidal interactions
-# edot_gr           float      yr^-1                        Contribution from gravitational-wave radiation
-#
-# Notes:
-#   Orbital quantities are meaningful only while the binary is bound. For a
-#   disrupted system, R1_div_RL1 and R2_div_RL2 are set to -1.
-#   Velocity offsets are measured in the pre-supernova center-of-mass frame;
-#   they are NaN when not applicable. At the supernova, +x points from the
-#   companion to the exploding star and +z follows the orbital angular momentum.
-
-
-# POPSIN base output columns, independent of the population environment
-popsin_output_columns: list = [
-    'index', 'time', 'type', 'mass', 'M_core', 'R', 'L',
-    'event', 'weight', 'dt', 'Z', 'v_kick_x', 'v_kick_y', 'v_kick_z',
-    'R_core', 'M_conv_env', 'R_conv_env', 'spin', 'Teff',
-    'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'
-]
-
-# POPSIN output-column reference
-#
-# POPSIN base output includes the SSE evolution columns plus population metadata.
-# Environment columns are selected separately in population_environment_columns.
-# For time, type, mass, M_core, R, L, event, v_kick_*, R_core,
-# M_conv_env, R_conv_env, spin, Teff, mdot*, jspin, and jdot*, see the
-# SSE output-column reference above.
-#
-# Column            Type       Unit                         Physical meaning
-# index             int        --                           Index of the initial-mass grid point; also used as the random seed
-# weight            float      --                           Dimensionless population weight of the initial-mass grid point
-# dt                float      Myr                          Duration represented by this evolutionary-output row; zero for the final row
-# Z_birth           float      --                           Sampled Milky Way or cosmic birth metallicity (added automatically)
-# Z                 float      --                           Metallicity used for stellar evolution (population drivers cap at the fit limits)
-#
-# Optional columns:
-#   See Orbit integration configuration above for additional orbit output columns.
-
-
-# POPBIN base output columns, independent of the population environment
-# - binary:             binary-related parameters
-# - star1/star2:        single star-related parameters. Naming convention in output files: star1_R, star2_mdot, etc.
-popbin_output_columns: dict[str, list[str]] = {
-    'binary': [
-        'index', 'time', 'ecc', 'period', 'sep', 'type1', 'type2', 'm1', 'm2', 'mc1', 'mc2',
-        'R1_div_RL1', 'R2_div_RL2', 'event', 'bound', 'state', 'weight', 'dt', 'Z',
-        'v_offset_x', 'v_offset_y', 'v_offset_z',
-        'v1_offset_x', 'v1_offset_y', 'v1_offset_z', 'v2_offset_x', 'v2_offset_y', 'v2_offset_z',
-        'v1_kick_x', 'v1_kick_y', 'v1_kick_z', 'v2_kick_x', 'v2_kick_y', 'v2_kick_z',
-        'jorb', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_gr',
-        'edot', 'edot_wind', 'edot_tide', 'edot_gr',
-    ],
-    'star1': [
-        'R', 'R_core', 'L', 'M_conv_env', 'R_conv_env',
-        'spin', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
-        'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb',
-    ],
-    'star2': [
-        'R', 'R_core', 'L', 'M_conv_env', 'R_conv_env',
-        'spin', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
-        'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb',
-    ],
-}
-
-# POPBIN output-column reference
-#
-# POPBIN base output combines binary-evolution quantities, population-synthesis
-# metadata, and selected properties of each component. The unprefixed
-# binary-evolution columns (time through edot_gr) follow the BSE output-column
-# reference above. The population metadata columns (index, weight, dt, Z)
-# follow the POPSIN output-column reference above. Environment columns are
-# selected separately in population_environment_columns.
-#
-# Column/group                  Type       Unit                         Physical meaning
-# star1_<SSE column>            varies     see SSE reference            Selected current properties of star 1 (the primary)
-# star2_<SSE column>            varies     see SSE reference            Selected current properties of star 2 (the secondary)
-#
-# The component columns are named by prefixing an SSE output-column name with
-# star1_ or star2_. For example, star1_R and star2_R are the component radii;
-# star1_event and star2_event are their individual stellar-evolution events;
-# and star1_v_kick_x and star2_v_kick_x are their natal-kick components.
-# Their types, units, and physical definitions are otherwise identical to the
-# corresponding SSE columns.
-#
-# Optional columns:
-#   See Orbit integration configuration and Gravitational wave calculation
-#   configuration above for additional orbit and LISA SNR output columns.
-#
-# Notes:
-#   The binary columns type1/type2, m1/m2, and mc1/mc2 are the types, masses,
-#   and core masses of stars 1 and 2, respectively. They are not duplicated as
-#   prefixed SSE columns.
-#   With simplify_output enabled, the catalogue retains the initial row, rows
-#   where either component changes type, and rows containing a binary event.
-
-
-# Simplify output (only for population synthesis)
-# - popsin: keep only type changes and target sources
-# - popbin: keep only type changes and target sources
-simplify_output: bool = True
-
-# Output format (only for population synthesis)
-# - 'parquet': Parquet binary format (recommended, faster, smaller file size)
-# - 'csv'    : CSV text format (human-readable, large file size, slower)
-# - 'hdf5'   : HDF5 binary format (recommended, faster, smaller file size)
-# - 'npy'    : NumPy binary format (fastest for structured arrays, minimal overhead)
-output_format: str = 'parquet'
-
-# Number of significant digits in output (CSV only)
-output_precision: int = 6
-
-# ==================================================================================================================
-#                                        Target objects for single population synthesis
-# ==================================================================================================================
-# User config: inlist_popsin.py
-
-# Single population synthesis target object list
-#
-# Fields:
-#   filename : output base name; non-Milky-Way runs append a metallicity suffix
-#   star     : filter condition using SSE program output columns
-#              (supports <, >, <=, >=, ==, !=, &, |, ~)
-#   events   : event list for star
-#              Format: [...]
-#              Available events: 'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'
-#
-# Available stellar types for star filters:
-#   Hydrogen-rich : 'MS', 'HG', 'GB', 'CHeB', 'EAGB', 'TPAGB'
-#   Helium-rich   : 'HeMS', 'HeHG', 'HeGB'
-#   Degenerates   : 'HeWD', 'COWD', 'ONeWD', 'NS', 'BH'
-#   Massless      : 'massless'
-#
-# Example 1: Find all black holes
-#   {
-#       'filename': "BH",
-#       'star': "type == 'BH'",
-#       'events': []
-#   }
-#
-# Example 2: Find all helium stars
-#   {
-#       'filename': "HeStar",
-#       'star': "(type == 'HeMS') | (type == 'HeHG') | (type == 'HeGB')",
-#       'events': []
-#   }
-#
-# Note:
-#   Multiple targets can be searched simultaneously by adding multiple dictionaries to the list.
-target_popsin: list = [
-    {
-        'filename': "data",
-        'star': "",
-        'events': [],
-    },
-]
-
-# ==================================================================================================================
-#                                          Target objects for binary population synthesis
-# ==================================================================================================================
-# User config: inlist_popbin.py
-
-# Binary population synthesis target object list
-#
-# Fields:
-#   filename : output base name; non-Milky-Way runs append a metallicity suffix
-#   star1    : filter condition using SSE program output columns
-#              (supports <, >, <=, >=, ==, !=, &, |, ~)
-#   star2    : same as star1, for secondary star
-#   binary   : filter condition using BSE program output columns
-#   events   : event lists for star1/star2/binary
-#              Format: {'star1': [...], 'star2': [...], 'binary': [...]}
-#              Available events:
-#                  star1/star2 : 'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'
-#                  binary      : 'CE', 'RLOF begin', 'RLOF end', 'merge', 'disrupt'
-#
-# Available stellar types for star1/star2 filters:
-#   Hydrogen-rich : 'MS', 'HG', 'GB', 'CHeB', 'EAGB', 'TPAGB'
-#   Helium-rich   : 'HeMS', 'HeHG', 'HeGB'
-#   Degenerates   : 'HeWD', 'COWD', 'ONeWD', 'NS', 'BH'
-#   Massless      : 'massless'
-#
-# Available binary states for binary filters:
-#   'detached', 'semidetached', 'contact', 'disrupted'
-#
-# Example 1: Find all black hole systems, including isolated black holes and black hole binaries
-#   {
-#       'filename': "BH",
-#       'star1': "type == 'BH'",
-#       'star2': "",
-#       'binary': "",
-#       'events': {}
-#   }
-#
-# Example 2: Find bound NS-WD systems in detached state
-#   {
-#       'filename': "NS_WD",
-#       'star1': "type == 'NS'",
-#       'star2': "(type == 'HeWD') | (type == 'COWD') | (type == 'ONeWD')",
-#       'binary': "bound & (state == 'detached')",
-#       'events': {}
-#   }
-#
-# Star conditions and events are also tried with the two components swapped.
-#
-# Note:
-#   Multiple targets can be searched simultaneously by adding multiple dictionaries to the list.
-
-target_popbin: list = [
-    {
-        'filename': "data",
-        'star1': "",
-        'star2': "",
-        'binary': "",
-        'events': {
-            'star1': [],
-            'star2': [],
-            'binary': [],
-        },
-    },
-]
-
-# ==================================================================================================================
-#                                                   Supernovae
-# ==================================================================================================================
-# User config: inlist.py
-
-# Core-collapse supernova remnant prescription:
-# - 'fryer2012_rapid':              rapid model, Fryer et al. 2012 (doi:10.1088/0004-637X/749/1/91)
-# - 'fryer2012_delayed':            delayed model, Fryer et al. 2012
-# - 'mandel2020':                   stochastic model, Mandel et al. 2020 (doi:10.1093/mnras/staa3043)
-# - 'maltsev2025':                  metallicity- and mass-transfer-history-dependent model, Maltsev et al. 2025
-#
-# Notes:
-# - The Fryer-based prescriptions compute remnant masses and then classify NSs/BHs using the maximum NS mass
-#   adopted by the code.
-# - The Maltsev prescription contains complete-collapse BH, fallback BH, and NS branches that depend on metallicity
-#   and the first pre-SN mass-transfer history.
-ccsn_remnant_prescription: str = 'maltsev2025'
-
-# Fallback fraction for the fallback-BH branch in the 'maltsev2025' remnant prescription [range: 0-1].
-#
-# Formula:
-#     M_BH = M_proto_NS + (M_He - M_proto_NS) * f_fb
-#
-# In the current prescription, M_proto_NS is typically taken as 1.4 M_sun.
-# This parameter is ignored unless ccsn_remnant_prescription == 'maltsev2025'.
-ccsn_remnant_maltsev_fallback: float = 0.5
-
-# Fallback-model choice for the successful-SN window in the 'maltsev2025' remnant prescription.
-# - 'A': NS-guaranteed windows plus 15% fallback-BH probability outside them.
-# - 'B': 10% fallback-BH probability throughout the intermediate region.
-#
-# Default: 'B' (matches the COMPAS implementation).
-ccsn_remnant_maltsev_fallback_model: str = 'B'
-
-# Core-collapse supernova natal-kick prescription:
-# - 'zero':                         zero natal kick
-# - 'maxwellian':                   Maxwellian kick model
-# - 'lognormal':                    lognormal kick model
-# - 'mandel2020':                   remnant-dependent kick model from Mandel et al. 2020
-ccsn_kick_prescription: str = 'maxwellian'
-
-# Maxwellian natal-kick sigma for CCSNe [unit: km/s].
-#
-# Default: 217 km/s, following the corrected single-peak Maxwellian adopted by
-# Disberg & Mandel 2025 as a revision of the commonly used Hobbs et al. 2005 value.
-ccsn_kick_maxwellian_sigma: float = 217.0
-
-# Lognormal natal-kick parameters for CCSNe [unit: km/s].
-#
-# These correspond to the fiducial lognormal model of Disberg & Mandel 2025.
-ccsn_kick_lognormal_mu: float = 5.60
-ccsn_kick_lognormal_sigma: float = 0.68
-ccsn_kick_lognormal_vmax: float | None = 1000.0
-
-# Black-hole kick scaling applied when the remnant is a BH:
-# - 'full':                         no reduction, v_BH = v_k
-# - 'zero':                         direct-collapse limit, v_BH = 0
-# - 'fallback':                     fallback-scaled kick, v_BH = v_k * (1 - f_fb)
-#
-# Notes:
-# - This parameter only applies to BH remnants.
-# - It is ignored when ccsn_kick_prescription == 'mandel2020', because that prescription 
-#   already defines the BH kick behavior internally.
-ccsn_kick_bh_scaling: str = 'fallback'
-
-# Maxwellian natal-kick sigma for ECSNe [unit: km/s].
-ecsn_kick_maxwellian_sigma: float = 30.0
-
-# Maxwellian natal-kick sigma for neutron stars/black holes formed via AIC [unit: km/s].
-aic_kick_maxwellian_sigma: float = 30.0
-
-# ==================================================================================================================
-#                                                     Wind parameters
-# ==================================================================================================================
-# User config: inlist.py
-
-# Wind mass loss model:
-# - 'hurley2000':
-# - 'belczynski2010':
-# - 'merritt2026':
-wind_model: str = 'merritt2026'
-
-# --------------------------------------------------
-# Wind loss related constants
-# User config: inlist.py
-# --------------------------------------------------
-
-# Reimers mass-loss coefficient
-reimers_eta: float = 0.5
-
-# Tidal-enhancement factor for Reimers mass loss
-reimers_tidal_enhancement: float = 0.0
-
-# Hamann-based WR mass-loss scaling factor, range 0-1
-f_WR_hamann: float = 1.0
-
-# LBV mass-loss scaling factor for the Belczynski et al. (2010) prescription
-f_LBV_belczynski: float = 1.5
-
-# --------------------------------------------------
-# Wind accretion related constants
-# User config: inlist.py
-# --------------------------------------------------
-
-# Bondi-Hoyle wind accretion factor (3/2)
-wind_bhl_factor: float = 1.5
-
-# Wind velocity factor: proportional to vwind**2 (1/8)
-wind_velocity_scale: float = 0.125
-
-# Transfer efficiency of specific angular momentum in wind accretion
-wind_angular_momentum_efficiency: float = 1.0
-
-# ==================================================================================================================
-#                                                    Magnetic braking
-# ==================================================================================================================
-# User config: inlist.py
-
-# Magnetic-braking prescription
-# - 'rappaport1983':
-# - 'hurley2002':
-# - 'van2019':
-magnetic_braking_prescription: str = 'hurley2002'
-
-# Radius exponent in the Rappaport-style magnetic-braking law
-magnetic_braking_radius_exponent: float = 4.0
-
-# ==================================================================================================================
-#                                                Mass transfer parameters
-# ==================================================================================================================
-# User config: inlist.py
-
-# Mass accretion model:
-# - 'rotation dependent':             rotation-dependent model, Shao & Li 2014 (doi:10.1088/0004-637X/796/1/37)
-# - 'half accretion':                 half accretion model, Shao & Li 2014
-# - 'thermal equilibrium':            thermal equilibrium-limited model, Shao & Li 2014
-mass_accretion_model: str = 'rotation dependent'
-
-# White dwarf super-critical accretion model:
-# - 'CE-wind':                       common envelope wind model, Cui et al. 2022 (doi.org/10.1051/0004-6361/202141335)
-# - 'CE':                            common envelope model
-# - 'OTW':                           optically thick wind model
-wd_supercritical_accretion_model: str = 'CE-wind'
-
-# Maximum WD mass for stable mass transfer to NS/BH [unit: M_sun]. Recommended range: 0.2 - 1.25
-max_wd_mass_stable_mt_to_ns_bh: float = 1.25
-
-# Fraction of transferred material retained by a WD after nova outbursts
-wd_nova_retention_fraction: float = 0.001
-
-# Multiplicative factor applied to the Eddington accretion limit during mass transfer
-mass_transfer_eddington_factor: float = 1.0
-
-# ==================================================================================================================
-#                                              Common envelope parameters
-# ==================================================================================================================
-# User config: inlist.py
-
-# Common envelope ejection efficiency
-ce_alpha: float = 1.0
-
-# Binding energy parameter:
-# - 'xl2010':                     λ from Nanjing group (Xu & Li 2010) (doi:10.1088/0004-637X/716/1/114)
-# - 'wjl2016':                    λ from Wang et al. (2016) (doi: 10.1088/1674–4527/16/8/126)
-ce_lambda_prescription: str = 'xl2010'
-
-# Fraction of internal energy available to eject the envelope
-#
-# Formula: λ = α_th · λ_b + (1 - α_th) · λ_g
-#
-# Where:
-# - λ_b : binding energy parameter including internal energy contribution
-# - λ_g : binding energy parameter considering only gravitational energy
-#
-# Physical interpretation:
-# - α_th = 0 : no internal energy contribution (conservative estimate)
-# - α_th = 1 : all internal energy used to eject envelope (optimistic estimate)
-#
-# Reference: Xu & Li 2010, doi:10.1088/0004-637X/716/1/114
-ce_internal_energy_fraction: float = 1.0
-
-# Whether HG stars can survive common envelope evolution
-ce_allow_hg_survival: bool = True
-
-# ==================================================================================================================
-#                                                    Compact objects
-# ==================================================================================================================
-# User config: inlist.py
-
-# Chandrasekhar limit for white dwarfs [unit: M_sun]
-M_ch: float = 1.44
-
-# ONe core mass threshold for ECSN explosion [unit: M_sun]
-M_ECSN: float = 1.38
-
-# Maximum neutron star mass [unit: M_sun]
-max_ns_mass: float = 2.5
-
-# White dwarf cooling model:
-# - True:                         use modified-Mestel cooling model
-# - False:                        use standard model
-wd_use_modified_mestel_cooling: bool = False
+"""Public POPKIN parameters, grouped by the configuration that declares them.
+
+RunConfig fields go directly on SSEConfig, BSEConfig, POPSINConfig and POPBINConfig.
+PopulationConfig adds fields shared by POPSINConfig and POPBINConfig.
+EvolutionConfig fields go inside evolution=EvolutionConfig(...).
+MilkyWayConfig fields go inside milky_way=MilkyWayConfig(...) for populations.
+jit_enabled is set directly on the chosen program, independently of its physics.
+
+Use popkin.describe("ccsn_remnant_prescription") to compare options.
+Use popkin.describe("fryer2012_rapid") for a single value or popkin.search("wind") to browse.
+The same fields drive construction, validation and docs/parameters/.
+"""
+
+from collections.abc import Callable
+from copy import deepcopy
+from pathlib import Path
+from typing import ClassVar
+from math import isfinite
+
+from . import model_defaults as model
+from . import output_defaults as output
+from ._fields import Choice, Options, configuration, parameter
+
+
+@configuration
+class EvolutionConfig(Options):
+    """Stellar physics and numerical controls shared within one Python process."""
+
+    # Numerical controls and initial spin
+    compact_star_max_timestep: float = parameter(
+        default=200.0, doc="Maximum time step for a white dwarf, neutron star or black hole.", unit="Myr", gt=0)
+    radial_change_fraction: float = parameter(
+        default=0.1, doc="Target fractional change in stellar radius per step.", gt=0)
+    initial_spin_scheme: str = parameter(
+        default="fitting", doc="Initial spin prescription. Synchronous rotation applies to binaries only.",
+        choices={
+            "fitting": Choice(
+                "Estimate initial rotation from the stellar mass and radius using the main-sequence fit."),
+            "spin-orbit-resonance": Choice(
+                "Start both binary components spinning at the orbital angular frequency. Single stars keep "
+                "the fitted spin."),
+        })
+
+    # Core collapse, fallback and natal kicks
+    ccsn_remnant_prescription: str = parameter(
+        default="maltsev2025",
+        doc="Predict whether core collapse forms a neutron star or black hole and estimate its mass. "
+        "Fallback is material that returns to the remnant after collapse. "
+        "Both Fryer engines use the pre-collapse stellar mass and carbon–oxygen core mass to calculate "
+        "fallback, then apply max_ns_mass to classify the remnant. For example, a 10 M_sun star "
+        "at collapse with a 6.5 M_sun carbon–oxygen core gives a 9.00 M_sun black hole with the "
+        "rapid fit and a 4.74 M_sun black hole with the delayed fit under the default mass limit. "
+        "Set natal kicks separately with ccsn_kick_prescription.",
+        choices={
+            "fryer2012_rapid": Choice(
+                "Fryer et al. (2012) rapid engine. The shock revives early after core bounce. "
+                "POPKIN uses a fixed 1.0 M_sun proto-remnant. For carbon–oxygen core masses "
+                "in [6, 7) M_sun or at least 11 M_sun, all material outside it falls back. "
+                "This can leave a gap between neutron-star and black-hole masses.",
+                doi="10.1088/0004-637X/749/1/91"),
+            "fryer2012_delayed": Choice(
+                "Fryer et al. (2012) delayed engine. A later explosion allows more accretion. The "
+                "proto-remnant mass varies with carbon–oxygen core mass, and gradual fallback can populate "
+                "the low-mass black-hole range.",
+                doi="10.1088/0004-637X/749/1/91"),
+            "mandel2020": Choice(
+                "Mandel & Müller (2020). Sample neutron-star or black-hole formation and remnant mass "
+                "probabilistically from the carbon–oxygen and helium core masses. Similar progenitors can "
+                "leave different remnants.",
+                doi="10.1093/mnras/staa3043"),
+            "maltsev2025": Choice(
+                "Maltsev et al. (2025). Metallicity and the first donor mass-transfer episode shift the "
+                "carbon–oxygen core mass thresholds for neutron-star formation, fallback and direct "
+                "collapse. See ccsn_remnant_maltsev_fallback_model.",
+                doi="10.1051/0004-6361/202554931"),
+        })
+    ccsn_remnant_maltsev_fallback: float = parameter(
+        default=0.5, doc="Fallback fraction for the fallback black-hole branch of the Maltsev model.", ge=0, le=1)
+    ccsn_remnant_maltsev_fallback_model: str = parameter(
+        default="B", doc="Fallback probability in the intermediate region of the maltsev2025 remnant model.",
+        choices={
+            "A": Choice(
+                "Preserve the guaranteed neutron-star window. Elsewhere in the intermediate region the "
+                "fallback branch has probability 15%."),
+            "B": Choice(
+                "Use a 10% probability of entering the fallback branch across the whole intermediate "
+                "region."),
+        })
+    ccsn_kick_prescription: str = parameter(
+        default="maxwellian", doc="Natal kick distribution for core-collapse supernovae.",
+        choices={
+            "zero": Choice("Apply no natal kick. Symmetric mass loss can still change a binary orbit."),
+            "maxwellian": Choice(
+                "Draw three independent Gaussian velocity components with dispersion "
+                "ccsn_kick_maxwellian_sigma. The resulting speed is Maxwellian."),
+            "lognormal": Choice(
+                "Draw a lognormal speed and an isotropic direction. The mu and sigma parameters refer to "
+                "the natural log of speed in km/s. A finite vmax rejects faster draws."),
+            "mandel2020": Choice(
+                "Mandel & Müller (2020). Draw a truncated normal speed whose mean depends on the "
+                "carbon–oxygen core mass, remnant mass and remnant type. This choice bypasses "
+                "ccsn_kick_bh_scaling.",
+                doi="10.1093/mnras/staa3043"),
+        })
+    ccsn_kick_maxwellian_sigma: float = parameter(
+        default=217.0, doc="One-dimensional Maxwellian kick dispersion for core collapse (Disberg & Mandel 2025).",
+        unit="km/s", ge=0)
+    ccsn_kick_lognormal_mu: float = parameter(
+        default=5.60, doc="Mean natural logarithm of the core-collapse kick speed expressed in km/s.")
+    ccsn_kick_lognormal_sigma: float = parameter(
+        default=0.68, doc="Standard deviation of the natural logarithm of core-collapse kick speed.", ge=0)
+    ccsn_kick_lognormal_vmax: float | None = parameter(
+        default=1000.0, doc="Upper cutoff for lognormal kicks. None disables truncation.", unit="km/s", gt=0)
+    ccsn_kick_bh_scaling: str = parameter(
+        default="fallback", doc="Black-hole kick scaling. The mandel2020 kick model uses its own scaling.",
+        choices={
+            "full": Choice("Keep the black hole’s full sampled kick velocity."),
+            "zero": Choice("Set the black-hole kick to zero, leaving neutron-star kicks unchanged."),
+            "fallback": Choice(
+                "Multiply the sampled velocity by one minus the fallback fraction. Complete fallback gives "
+                "zero kick."),
+        })
+    ecsn_kick_maxwellian_sigma: float = parameter(
+        default=30.0, doc="One-dimensional kick dispersion for electron-capture supernovae.", unit="km/s", ge=0)
+    aic_kick_maxwellian_sigma: float = parameter(
+        default=30.0, doc="One-dimensional kick dispersion for accretion-induced collapse.", unit="km/s", ge=0)
+
+    # Winds
+    wind_model: str = parameter(
+        default="merritt2026", doc="Stellar wind mass-loss prescription.",
+        choices={
+            "hurley2000": Choice(
+                "Hurley et al. (2000). Use the strongest applicable wind rate and add the luminous blue "
+                "variable contribution for hydrogen-rich stars."),
+            "belczynski2010": Choice(
+                "Belczynski et al. (2010). Apply separate helium-star and luminous blue variable winds, "
+                "use Vink rates for OB stars and fall back to the Hurley rates elsewhere."),
+            "merritt2026": Choice(
+                "Merritt et al. (2026). Select separate rates for stripped helium stars, very massive "
+                "stars, hot OB stars and red supergiants. Use Hurley rates outside these regimes."),
+        }, example="hurley2000")
+    reimers_eta: float = parameter(default=0.5, doc="Reimers wind mass-loss coefficient.", ge=0)
+    reimers_tidal_enhancement: float = parameter(
+        default=0.0, doc="Tidal enhancement of the Reimers wind.", ge=0)
+    wr_hamann_wind_factor: float = parameter(
+        default=1.0, doc="Hamann Wolf-Rayet wind scale factor.", ge=0, le=1)
+    lbv_belczynski_wind_factor: float = parameter(
+        default=1.5, doc="Belczynski luminous blue variable wind scale factor.", ge=0)
+    wind_bhl_factor: float = parameter(
+        default=1.5, doc="Bondi-Hoyle wind accretion factor.", ge=0, binary_only=True)
+    wind_velocity_scale: float = parameter(
+        default=0.125, doc="Scale factor for squared wind speed in wind accretion.", gt=0, binary_only=True)
+    wind_angular_momentum_efficiency: float = parameter(
+        default=1.0, doc="Specific angular momentum transfer efficiency in wind accretion.", binary_only=True)
+
+    # Magnetic braking
+    magnetic_braking_prescription: str = parameter(
+        default="hurley2002", doc="Magnetic braking law for stellar spin loss.",
+        choices={
+            "rappaport1983": Choice(
+                "Rappaport et al. (1983). Spin loss scales as the cube of spin frequency and a power of "
+                "radius set by magnetic_braking_radius_exponent."),
+            "hurley2002": Choice(
+                "Hurley et al. (2002). Scale the torque by the convective-envelope mass fraction and the "
+                "cube of radius times spin frequency."),
+            "van2019": Choice(
+                "Van et al. (2019). Multiply the Rappaport torque by the squared ratio of stellar to solar "
+                "convective turnover time."),
+        })
+    magnetic_braking_radius_exponent: float = parameter(
+        default=4.0, doc="Radius exponent in the Rappaport magnetic braking law.")
+
+    # mass transfer
+    mass_accretion_model: str = parameter(
+        default="rotation dependent", doc="Mass retention for hydrogen-rich accretors of types 0, 1, 2 and 4 (Shao & Li 2014).",
+        choices={
+            "rotation dependent": Choice(
+                "Reduce the retained fraction as the accretor spins up. At critical rotation it retains no "
+                "transferred mass.",
+                doi="10.1088/0004-637X/796/1/37"),
+            "half accretion": Choice("Retain half of the mass transferred by the donor."),
+            "thermal equilibrium": Choice(
+                "Limit retention to the smaller of unity and ten times the ratio of the mass-transfer "
+                "timescale to the accretor’s thermal timescale."),
+        }, binary_only=True)
+    wd_supercritical_accretion_model: str = parameter(
+        default="CE-wind", doc="White dwarf supercritical accretion prescription.",
+        choices={
+            "CE-wind": Choice(
+                "Cap accretion at the critical burning rate. Excess mass leaves in a common-envelope wind "
+                "carrying the specific angular momentum at 1.1 times the orbital separation (Cui et al. "
+                "2022).",
+                doi="10.1051/0004-6361/202141335"),
+            "CE": Choice(
+                "Allow a hydrogen-rich envelope to form around the white dwarf and follow the "
+                "common-envelope branch."),
+            "OTW": Choice(
+                "Cap accretion at the critical burning rate. An optically thick wind removes excess mass "
+                "with the accretor’s specific orbital angular momentum."),
+        }, binary_only=True)
+    max_wd_mass_stable_mt_to_ns_bh: float = parameter(
+        default=1.25, doc="Maximum white dwarf mass for stable transfer to a neutron star or black hole.",
+        unit="M_sun", gt=0, binary_only=True)
+    wd_nova_retention_fraction: float = parameter(
+        default=0.001, doc="Fraction retained by a white dwarf after nova outbursts.", ge=0, le=1, binary_only=True)
+    mass_transfer_eddington_factor: float = parameter(
+        default=1.0, doc="Multiplier of the Eddington accretion limit during mass transfer.", ge=0, binary_only=True)
+
+    # Common envelope
+    ce_alpha: float = parameter(
+        default=1.0, doc="Common-envelope ejection efficiency.", example=0.8, binary_only=True)
+    ce_lambda_prescription: str = parameter(
+        default="xl2010", doc="Envelope binding parameter for hydrogen-rich donors. Helium stars use a fixed value of 0.5.",
+        choices={
+            "xl2010": Choice(
+                "Xu & Li (2010). Use stage-dependent fits and mix gravitational and internal-energy "
+                "contributions with ce_internal_energy_fraction.",
+                doi="10.1088/0004-637X/716/1/114"),
+            "wjl2016": Choice(
+                "Wang et al. (2016). Read tabulated binding parameters for the star’s mass and radius and "
+                "interpolate in metallicity. This branch uses the tabulated lambda including internal "
+                "energy.",
+                doi="10.1088/1674-4527/16/8/126"),
+        }, binary_only=True)
+    ce_internal_energy_fraction: float = parameter(
+        default=1.0, doc="Fraction of internal energy available for envelope ejection. "
+        "Interpolate between gravitational binding alone (0) and full internal energy (1).",
+        ge=0, le=1, binary_only=True)
+    ce_allow_hg_survival: bool = parameter(
+        default=True, doc="Allow Hertzsprung-gap donors to survive common-envelope evolution.", binary_only=True)
+
+    # Compact objects
+    chandrasekhar_mass: float = parameter(
+        default=1.44, doc="Chandrasekhar mass for white dwarfs.", unit="M_sun", gt=0)
+    ecsn_core_mass_threshold: float = parameter(
+        default=1.38, doc="ONe core mass threshold for electron-capture collapse.", unit="M_sun", gt=0)
+    max_ns_mass: float = parameter(default=2.5, doc="Maximum neutron star mass.", unit="M_sun", gt=0)
+    wd_use_modified_mestel_cooling: bool = parameter(
+        default=False, doc="Use modified Mestel white dwarf cooling.")
+
+
+@configuration
+class RunConfig(Options):
+    """Top-level settings shared by all four run modes."""
+
+    program: ClassVar[str]
+    data_dir: Path | str | None = parameter(
+        default=None, doc="Output directory relative to the workspace, or an absolute path. "
+        "None selects the program directory under data/.", example="results")
+    evolution: EvolutionConfig = parameter(
+        default_factory=EvolutionConfig,
+        doc="Stellar physics and numerical controls. Use EvolutionConfig(...).")
+    max_evolution_time: float = parameter(
+        default=13000.0, doc="Maximum duration of a track. Galactic runs must cover the oldest selected birth window.",
+        unit="Myr", gt=0)
+    max_evolution_steps: int = parameter(
+        default=20000, doc="Maximum number of saved steps and capacity of the evolution arrays.", ge=1)
+    output_precision: int = parameter(default=6, doc="Significant digits in CSV output.", ge=1)
+
+
+@configuration
+class SSEConfig(RunConfig):
+    """Single-star evolution."""
+
+    program: ClassVar[str] = "sse"
+    jit_enabled: bool = parameter(
+        default=False, doc="Compile stellar evolution with Numba. Leave off to avoid compilation for one star.")
+    mass: float = parameter(default=1.0, doc="Initial stellar mass.", unit="M_sun", gt=0, example=10.0)
+    metallicity: float = parameter(
+        default=0.02, doc="Initial metal mass fraction of the single star.", gt=0, lt=1)
+    star_type: int = parameter(default=1, doc="Initial stellar type code.", ge=0, le=14)
+    index: int = parameter(default=10, doc="Random seed for this single-star track.", ge=0)
+    output_columns: list[str] = parameter(
+        default=output.sse_output_columns, doc="Columns written to star.csv.", example=["time", "type", "mass"])
+
+
+@configuration
+class BSEConfig(RunConfig):
+    """Binary evolution. Set exactly one of period or sep."""
+
+    program: ClassVar[str] = "bse"
+    jit_enabled: bool = parameter(
+        default=False, doc="Compile stellar evolution with Numba. Leave off to avoid compilation for one binary.")
+    m1: float = parameter(default=10.0, doc="Initial primary mass.", unit="M_sun", gt=0)
+    m2: float = parameter(default=5.0, doc="Initial secondary mass.", unit="M_sun", gt=0)
+    metallicity: float = parameter(
+        default=0.02, doc="Initial metal mass fraction of both stars.", gt=0, lt=1)
+    period: float | None = parameter(
+        default=None, doc="Initial orbital period. Supply either period or sep.", unit="days", gt=0, example=1000.0)
+    sep: float | None = parameter(
+        default=None, doc="Initial semi-major axis. Supply either period or sep.", unit="R_sun", gt=0, example=100.0)
+    ecc: float = parameter(default=0.0, doc="Initial orbital eccentricity.", ge=0, lt=1)
+    type1: int = parameter(default=1, doc="Initial type code for the primary.", ge=0, le=14)
+    type2: int = parameter(default=1, doc="Initial type code for the secondary.", ge=0, le=14)
+    index: int = parameter(default=10, doc="Random seed for this binary track.", ge=0)
+    output_columns: list[str] = parameter(
+        default=output.bse_output_columns, doc="Columns written to binary.csv.", example=["time", "m1", "m2"])
+    star_output_columns: list[str] = parameter(
+        default=output.sse_output_columns, doc="Columns for star1.csv and star2.csv.", example=["time", "mass"])
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (self.period is None) == (self.sep is None):
+            raise ValueError("Set exactly one of period or sep")
+
+
+
+@configuration
+class MilkyWayConfig(Options):
+    """Milky Way birth, chemistry and orbital model settings.
+
+    The SFR table supplies one rate per configured Gyr. Birth-radius fractions
+    correspond to the fixed model annuli. Supply only the sequences and windows
+    to replace. Radial fractions must sum to one in every supplied window.
+    """
+    disk_star_formation_rate: dict[str, tuple[float, ...]] = parameter(
+        default=model.milky_way_disk_sfr_msun_per_year,
+        doc="Initial stellar mass-formation rates for low_alpha_disk and high_alpha_disk, "
+        "in Msun/year. Each replacement sequence is a complete 13-bin table aligned to the "
+        "fixed SFH age edges from 0 to 13 Gyr. Other sequences keep their defaults.",
+        unit="M_sun/yr", baseline=model.milky_way_disk_sfr_msun_per_year,
+        example={"low_alpha_disk": model.milky_way_disk_sfr_msun_per_year["low_alpha_disk"]})
+    birth_radial_fractions: dict = parameter(
+        default=model.milky_way_birth_radial_fractions,
+        doc="Formed-mass fractions in the fixed seven radial annuli [0, 2, 4, 6, 8, 10, 12, 25] kpc, "
+        "by disk sequence and age-window tuple. Each supplied window must contain seven non-negative "
+        "fractions that sum to one. Unspecified sequences and windows keep their defaults.",
+        baseline=model.milky_way_birth_radial_fractions,
+        example={"low_alpha_disk": {(0.0, 1.0): model.milky_way_birth_radial_fractions[
+            "low_alpha_disk"][(0.0, 1.0)]}})
+    disk_qdf_parameters: dict = parameter(
+        default=model.milky_way_disk_qdf_parameters,
+        doc="Calibrated disk qDF parameters by sequence and age window. Length scales use kpc; "
+        "velocity scales use km/s. Supply partial dictionaries to override hr, sr, sz, hsr or hsz. "
+        "Unspecified values keep the displayed defaults.",
+        baseline=model.milky_way_disk_qdf_parameters,
+        example={"low_alpha_disk": {(0.0, 1.0): {"sr": 7.0}}})
+    birth_metallicity_gradients: dict = parameter(
+        default=model.milky_way_birth_metallicity_gradients,
+        doc="Target birth [M/H] slopes in dex/kpc by disk sequence and age window. Supply selected "
+        "windows to override. Unspecified sequences and windows keep the displayed defaults.",
+        unit="dex/kpc", baseline=model.milky_way_birth_metallicity_gradients,
+        example={"high_alpha_disk": {(3.0, 5.0): -0.030}})
+    bulge_transfer_fraction: float = parameter(
+        default=0.5, doc="Share of the 12-13 Gyr high-alpha formed mass moved to the central bulge tracer. "
+        "Every tracer annulus must be supplied by the parent disk.", ge=0, le=1)
+    bulge_parameters: dict = parameter(
+        default=model.milky_way_bulge_parameters,
+        doc="Lowered-isothermal bulge velocity dispersion in km/s and cutoff radius in kpc.",
+        baseline=model.milky_way_bulge_parameters, example={"sigma": 100.0})
+
+    enable_evolving_background: bool = parameter(
+        default=False, doc="Use historical axisymmetric birth snapshots and, when integrating orbits, "
+        "a growing disk and halo.", example=True)
+    evolving_background_parameters: dict = parameter(
+        default=model.milky_way_evolving_background_parameters,
+        doc="Historical potential growth times, scale lengths and relative mass amplitudes.",
+        baseline=model.milky_way_evolving_background_parameters,
+        context={"enable_evolving_background": True}, example={"disk_initial_mass_fraction": 0.45})
+    enable_bar: bool = parameter(
+        default=False, doc="Include a rotating bar during orbit integration.", example=True,
+        context={"enable_orbital_integration": True})
+    enable_spiral: bool = parameter(
+        default=False, doc="Include transient spiral arms during orbit integration.", example=True,
+        context={"enable_orbital_integration": True})
+    bar_parameters: dict = parameter(
+        default=model.milky_way_bar_parameters, doc="Bar geometry, force, rotation and growth history.",
+        baseline=model.milky_way_bar_parameters,
+        context={"enable_orbital_integration": True, "enable_bar": True}, example={"force_ratio": 0.2})
+    spiral_parameters: dict = parameter(
+        default=model.milky_way_spiral_parameters,
+        doc="Spiral arm geometry, episode timing, rotation and force.",
+        baseline=model.milky_way_spiral_parameters,
+        context={"enable_orbital_integration": True, "enable_spiral": True}, example={"force_ratio": 0.01})
+    enable_orbital_integration: bool = parameter(
+        default=False, doc="Integrate Galactic orbits for matched population rows.", example=True)
+    galactic_columns: list[str] = parameter(
+        default=output.galactic_columns,
+        doc="Milky Way birth metadata fields appended to each population catalogue.",
+        example=["origin", "tau_min", "tau_max"])
+    enable_smbh: bool = parameter(
+        default=False, doc="Include Sgr A* in the Galactic potential.", example=True,
+        context={"enable_orbital_integration": True})
+    orbit_columns: dict = parameter(
+        default=output.info_orbit, doc="Requested orbit fields by coordinate or velocity group.",
+        context={"enable_orbital_integration": True},
+        example={"Galactocentric": ["rho", "z"]})
+
+    def __post_init__(self):
+        super().__post_init__()
+        for name, baseline in (
+            ("birth_radial_fractions", model.milky_way_birth_radial_fractions),
+            ("birth_metallicity_gradients", model.milky_way_birth_metallicity_gradients),
+        ):
+            object.__setattr__(self, name, _merge_mw_table(name, baseline, getattr(self, name)))
+        object.__setattr__(
+            self, "disk_star_formation_rate",
+            _merge_mw_table(
+                "disk_star_formation_rate", model.milky_way_disk_sfr_msun_per_year,
+                self.disk_star_formation_rate, replace_sequence=True,
+            ),
+        )
+        object.__setattr__(
+            self, "disk_qdf_parameters",
+            _merge_mw_table(
+                "disk_qdf_parameters", model.milky_way_disk_qdf_parameters,
+                self.disk_qdf_parameters, merge_window_mappings=True,
+            ),
+        )
+        for name, baseline in (
+            ("bulge_parameters", model.milky_way_bulge_parameters),
+            ("evolving_background_parameters", model.milky_way_evolving_background_parameters),
+            ("bar_parameters", model.milky_way_bar_parameters),
+            ("spiral_parameters", model.milky_way_spiral_parameters),
+        ):
+            object.__setattr__(self, name, _merge_mw_mapping(name, baseline, getattr(self, name)))
+        for sequence, rates in self.disk_star_formation_rate.items():
+            if len(rates) != len(model.milky_way_sfh_edges_gyr) - 1 or any(
+                    not isinstance(x, (int, float)) or isinstance(x, bool) or not isfinite(x) or x < 0
+                    for x in rates):
+                raise ValueError(f"{sequence} SFR must contain 13 finite non-negative rates in Msun/year")
+        for sequence, windows in self.birth_radial_fractions.items():
+            for epoch, fractions in windows.items():
+                if (len(fractions) != len(model.milky_way_birth_radius_edges_kpc) - 1
+                        or any(not isinstance(x, (int, float)) or isinstance(x, bool)
+                               or not isfinite(x) or x < 0 for x in fractions)
+                        or abs(sum(fractions) - 1.0) > 1e-6):
+                    raise ValueError(f"{sequence} radial fractions in {epoch} need seven non-negative "
+                                     "values summing to one")
+        if self.enable_bar and not self.enable_orbital_integration:
+            raise ValueError("enable_bar requires enable_orbital_integration=True")
+        if self.enable_spiral and not self.enable_orbital_integration:
+            raise ValueError("enable_spiral requires enable_orbital_integration=True")
+
+
+def _merge_mw_mapping(name, baseline, overrides):
+    """Fill a parameter dictionary without losing unspecified calibrated values."""
+    if not isinstance(overrides, dict):
+        raise TypeError(f"{name} must be a dictionary")
+    unknown = overrides.keys() - baseline.keys()
+    if unknown:
+        raise ValueError(f"{name} has unknown keys {unknown!r}. Available keys: {list(baseline)}")
+    return {**baseline, **overrides}
+
+
+def _merge_mw_table(name, baseline, overrides, *, replace_sequence=False, merge_window_mappings=False):
+    """Merge Galactic table overrides while preserving every unspecified default.
+
+    Most tables replace selected age-window values. SFR replaces a whole
+    sequence, while qDF overrides merge selected keys within each age window.
+    """
+    if not isinstance(overrides, dict):
+        raise TypeError(f"{name} must be a dictionary")
+    unknown = overrides.keys() - baseline.keys()
+    if unknown:
+        raise ValueError(f"{name} has unknown sequences {unknown!r}. Available: {list(baseline)}")
+    merged = deepcopy(baseline)
+    for sequence, replacements in overrides.items():
+        if replace_sequence:
+            if isinstance(replacements, dict):
+                raise TypeError(f"{name}[{sequence!r}] must replace the complete sequence value")
+            merged[sequence] = tuple(replacements)
+            continue
+        if not isinstance(replacements, dict):
+            raise TypeError(f"{name}[{sequence!r}] must map age windows to values")
+        unknown_windows = replacements.keys() - merged[sequence].keys()
+        if unknown_windows:
+            raise ValueError(f"{name}[{sequence!r}] has unknown age windows {unknown_windows!r}")
+        if merge_window_mappings:
+            for window, values in replacements.items():
+                if not isinstance(values, dict):
+                    raise TypeError(f"{name}[{sequence!r}][{window!r}] must be a dictionary")
+                merged[sequence][window] = {**merged[sequence][window], **values}
+        else:
+            merged[sequence].update(replacements)
+    return merged
+
+
+@configuration
+class PopulationConfig(RunConfig):
+    """Top-level options shared by both population synthesis modes."""
+
+    environment: str | None = parameter(
+        default="milky_way", doc="Formation environment and interpretation of population weights.",
+        choices={
+            None: Choice(
+                "Evolve the full grid once per fixed metallicity. Supply a scalar Z or a list. Outputs "
+                "have a Z suffix."),
+            "milky_way": Choice(
+                "Sample Galactic birth ages, metallicities and phase space. Compute present-day counts and "
+                "optionally integrate orbits."),
+            "cosmos": Choice(
+                "Sample continuous birth metallicities and save their proposal densities for cosmic "
+                "event-rate calculations."),
+        })
+    metallicity: float | tuple[float, float] | list[float] | None = parameter(
+        default=None, doc="Birth metal mass fraction. Use a scalar or list with environment=None and a continuous "
+        "(Z_min, Z_max) interval for Galactic or cosmic births. None uses the environment defaults.",
+        example=(0.002, 0.003), baseline=model.metallicity_range_for_pop)
+    parallel: int = parameter(default=4, doc="Number of worker processes for population synthesis.", ge=1)
+    imf_scheme: str = parameter(
+        default="kroupa2002", doc="Initial mass function of single stars and binary primaries.",
+        choices={
+            "kroupa2002": Choice(
+                "Kroupa (2002). POPKIN uses a mass range of 0.08–150 M_sun and a high-mass exponent of "
+                "-2.3 above 1 M_sun."),
+            "kroupa1993": Choice(
+                "Kroupa et al. (1993). The mass range is 0.1–100 M_sun with a steeper high-mass exponent "
+                "of -2.7 above 1 M_sun."),
+            "weisz2015": Choice(
+                "Weisz et al. (2015). The M31-based fit spans 0.08–100 M_sun with a high-mass exponent of "
+                "-2.45 above 1 M_sun."),
+        })
+    binary_fraction: str | float | Callable = parameter(
+        default="offner2023", doc="Fraction of systems with companions. Also accepts a constant fraction or a function of primary mass.",
+        choices={
+            "offner2023": Choice(
+                "Use POPKIN’s sigmoid fit to the total multiplicity fractions in Offner et al. (2023), "
+                "Table 1. Treat systems with companions as binaries. The fit extrapolates above 50 M_sun."),
+            "haaften2013": Choice(
+                "Use the van Haaften et al. (2013) relation, 0.5 + 0.25 log10(M1/M_sun), clipped to the "
+                "interval [0, 1]."),
+        }, ge=0, le=1)
+    sampling_method: str = parameter(
+        default="jitter", doc="Sample once per grid cell or use fixed grid coordinates.",
+        choices={
+            "jitter": Choice(
+                "Draw a random coordinate within each cell while keeping its integrated probability. Set "
+                "sampling_seed for repeatable draws."),
+            "grid": Choice(
+                "Use fixed coordinates. With more than one point, include both endpoints of the sampled "
+                "interval."),
+        })
+    sampling_seed: int | None = parameter(
+        default=1,
+        doc="Random seed for grid placement, eccentricities and environment draws. None gives fresh draws.", ge=0)
+    simplify_output: bool = parameter(
+        default=True,
+        doc="Keep the first row, type changes, events and target matches. False retains full selected tracks.")
+    output_format: str = parameter(
+        default="parquet", doc="Catalogue file format.",
+        choices={
+            "parquet": Choice(
+                "Write a compressed, column-oriented Parquet dataset directory. Read it as a single table."),
+            "csv": Choice("Write a comma-separated text file. output_precision controls the significant digits."),
+            "hdf5": Choice("Write an HDF5 table under the key data. Read it with pandas.read_hdf."),
+            "npy": Choice(
+                "Write a NumPy structured array. Load it with numpy.load to preserve field names and "
+                "numerical types."),
+        })
+
+    milky_way: MilkyWayConfig = parameter(
+        default_factory=MilkyWayConfig,
+        doc="Milky Way birth and orbit settings. Use MilkyWayConfig(...).", example=MilkyWayConfig())
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not isinstance(self.milky_way, MilkyWayConfig):
+            raise TypeError("milky_way must be a MilkyWayConfig")
+        if self.environment != "milky_way" and self.milky_way.enable_orbital_integration:
+            raise ValueError("Galactic orbit integration requires environment='milky_way'")
+
+
+@configuration
+class POPSINConfig(PopulationConfig):
+    """Single-star population with an IMF-weighted mass grid."""
+
+    program: ClassVar[str] = "popsin"
+    jit_enabled: bool = parameter(
+        default=True, doc="Compile single-star evolution with Numba before starting workers. "
+        "Set False for a quick test on a small grid.")
+    n_grid: int = parameter(
+        default=10000, doc="Number of initial single-star mass grid cells.", ge=1, example=100)
+    m_range: tuple[float, float] = parameter(
+        default=(0.1, 150.0), doc="Initial single-star mass interval.", unit="M_sun")
+    targets: list[dict] = parameter(
+        default=output.target_popsin,
+        doc="Single-star selection dictionaries with a filename, optional star filter and events.",
+        example=[{"filename": "BH", "star": "type == 'BH'"}])
+    output_columns: list[str] = parameter(
+        default=output.popsin_output_columns, doc="Base catalogue fields for each single star.",
+        example=["index", "time", "type", "mass", "weight", "dt", "Z"])
+
+
+@configuration
+class POPBINConfig(PopulationConfig):
+    """Binary population with conditional secondary masses and an orbital grid."""
+
+    program: ClassVar[str] = "popbin"
+    jit_enabled: bool = parameter(
+        default=True, doc="Compile binary evolution with Numba before starting workers. "
+        "Set False for a quick test on a small grid.")
+    n_grid: int = parameter(
+        default=50, doc="Number of grid cells per primary-mass and orbital axis, and maximum companion grid size.",
+        ge=1, example=5)
+    m1_range: tuple[float, float] = parameter(
+        default=(0.1, 150.0), doc="Initial primary mass interval.", unit="M_sun")
+    m2_range: tuple[float, float] = parameter(
+        default=(0.1, 150.0), doc="Initial secondary mass interval.", unit="M_sun")
+    log10_period_range: tuple[float, float] = parameter(
+        default=(model.log10_P_min, model.log10_P_max), doc="Log orbital-period sampling interval for sana2012.",
+        unit="log10(P/day)")
+    sep_range: tuple[float, float] = parameter(
+        default=(model.sep_min, model.sep_max), doc="Semi-major axis sampling interval for hurley2002.",
+        unit="R_sun", context={"binary_orbit_scheme": "hurley2002"})
+    binary_mass_ratio_scheme: str = parameter(
+        default="uniform", doc="Initial companion-to-primary mass ratio distribution.",
+        choices={
+            "uniform": Choice(
+                "Use a constant density in q = M2/M1. At fixed M1 the companion mass is uniform from the "
+                "IMF minimum up to M1, restricted by m2_range."),
+        })
+    binary_orbit_scheme: str = parameter(
+        default="sana2012", doc="Sample orbital period (sana2012) or semi-major axis (hurley2002).",
+        choices={
+            "sana2012": Choice(
+                "Sana et al. (2012). Weight log10(P/day) with a power law of exponent −0.55. Set the "
+                "sampling interval with log10_period_range."),
+            "hurley2002": Choice(
+                "Hurley et al. (2002). Use a uniform density in log separation. Set sep_range in solar "
+                "radii."),
+        })
+    binary_ecc_scheme: str = parameter(
+        default="zero", doc="Initial binary eccentricity distribution.",
+        choices={
+            "zero": Choice("Start all binaries on circular orbits (e = 0)."),
+            "uniform": Choice(
+                "Choose equally among ten discrete eccentricities from 0.0 through 0.9 in steps of 0.1."),
+            "thermal": Choice(
+                "Draw a continuous eccentricity with density p(e) = 2e for 0 ≤ e < 1, favouring more "
+                "eccentric orbits."),
+        })
+    targets: list[dict] = parameter(
+        default=output.target_popbin,
+        doc="Binary selections with a filename and optional star1, star2, binary and events filters. "
+        "Both component assignments are considered.", example=[{"filename": "BH", "star1": "type == 'BH'"}])
+    output_columns: dict[str, list[str]] = parameter(
+        default=output.popbin_output_columns, doc="Binary catalogue fields and optional star1 and star2 fields.",
+        example={"binary": ["index", "time", "m1", "m2", "weight"], "star1": ["R"]})
+    enable_gw_snr: bool = parameter(
+        default=False, doc="Calculate gravitational-wave SNR for compact binaries in the Milky Way.", example=True)
+    gw_snr_parameters: dict = parameter(
+        default={}, doc="LEGWORK detector settings. Duration is in years and arm length in metres.",
+        baseline=model.gw_snr_parameters, context={"enable_gw_snr": True}, example={"t_obs_yr": 6.0})
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.enable_gw_snr and self.environment != "milky_way":
+            raise ValueError("GW SNR requires environment='milky_way'")

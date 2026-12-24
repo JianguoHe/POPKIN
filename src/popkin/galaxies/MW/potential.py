@@ -14,7 +14,7 @@ from galpy.potential import (
 from galpy.util import conversion
 from galpy.util._load_extension_libs import load_libgalpy
 
-from popkin.config import controls_default
+from popkin.config import model_defaults
 
 
 RO_KPC = 8.0
@@ -40,7 +40,7 @@ def _finite(value):
 
 def _time_window(value):
     if (not isinstance(value, (tuple, list)) or len(value) != 2 or not all(map(_finite, value))
-            or not 0 <= value[1] < value[0] <= controls_default.MILKY_WAY_AGE):
+            or not 0 <= value[1] < value[0] <= model_defaults.MILKY_WAY_AGE):
         raise ValueError("Bar windows must be (older, younger) lookback times in Gyr")
     return tuple(value)
 
@@ -84,9 +84,9 @@ def _evolving_background(growth_start_gyr, halo_break_gyr, disk_initial_mass_fra
 
 
 def _background_parameters(overrides):
-    p = _parameters(controls_default.milky_way_evolving_background_parameters, overrides)
+    p = _parameters(model_defaults.milky_way_evolving_background_parameters, overrides)
     start, halo_break = p["growth_start_gyr"], p["halo_break_gyr"]
-    if not (_positive(halo_break) and _positive(start) and halo_break < start <= controls_default.MILKY_WAY_AGE):
+    if not (_positive(halo_break) and _positive(start) and halo_break < start <= model_defaults.MILKY_WAY_AGE):
         raise ValueError("Background growth requires 0 < halo_break_gyr < growth_start_gyr <= Galactic age")
     disk_fraction = p["disk_initial_mass_fraction"]
     halo_initial = p["halo_initial_amplitude_fraction"]
@@ -117,7 +117,7 @@ def _background_at_age(tau, parameters):
     Parameters are the same resolved settings used by the orbit integrator.
     Return static components so Agama can construct an action finder.
     """
-    if not _finite(tau) or not 0. <= tau <= controls_default.MILKY_WAY_AGE:
+    if not _finite(tau) or not 0. <= tau <= model_defaults.MILKY_WAY_AGE:
         raise ValueError("Birth-potential age must lie in the Galactic lookback interval")
     if tau == 0.:
         return MWPotential2014
@@ -209,7 +209,7 @@ def galactic_orbit_potentials(*, enable_smbh=False, enable_bar=False, enable_spi
         if enable_smbh:
             orbit_potential = orbit_potential + velocity_reference[-1]
     if enable_bar:
-        p = _parameters(controls_default.milky_way_bar_parameters, bar_parameters)
+        p = _parameters(model_defaults.milky_way_bar_parameters, bar_parameters)
         positive = [p[key] for key in ("half_length_kpc", "pattern_speed_kms_kpc", "radial_softening_kpc",
                                       "thin_softening_kpc", "thick_softening_kpc", "force_ratio")]
         if not all(map(_positive, positive)) or not _finite(p["angle_deg"]):
@@ -220,7 +220,7 @@ def galactic_orbit_potentials(*, enable_smbh=False, enable_bar=False, enable_spi
         a, omega, b, c1, c2, q = positive
         orbit_potential = orbit_potential + _bar(a, p["angle_deg"], omega, b, c1, c2, q, growth, thickening)
     if enable_spiral:
-        p = _parameters(controls_default.milky_way_spiral_parameters, spiral_parameters)
+        p = _parameters(model_defaults.milky_way_spiral_parameters, spiral_parameters)
         arms, pitch = p["arms"], p["pitch_angle_deg"]
         scales = [p[key] for key in ("radial_scale_kpc", "vertical_scale_kpc", "width_gyr", "force_ratio")]
         if (not isinstance(arms, Integral) or isinstance(arms, (bool, np.bool_)) or arms < 1
@@ -229,7 +229,7 @@ def galactic_orbit_potentials(*, enable_smbh=False, enable_bar=False, enable_spi
         episodes = p["episodes"]
         if (not isinstance(episodes, (tuple, list)) or not episodes
                 or any(not isinstance(e, (tuple, list)) or len(e) != 3 or not all(map(_finite, e))
-                       or not 0 <= e[0] <= controls_default.MILKY_WAY_AGE or e[1] <= 0 for e in episodes)):
+                       or not 0 <= e[0] <= model_defaults.MILKY_WAY_AGE or e[1] <= 0 for e in episodes)):
             raise ValueError("Each spiral episode must give (peak lookback in Gyr, positive speed, phase in radians)")
         rs, h, width, q = scales
         orbit_potential = orbit_potential + _spiral(arms, pitch, rs, h, width, tuple(tuple(e) for e in episodes), q)

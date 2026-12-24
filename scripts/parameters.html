@@ -1,0 +1,183 @@
+<!doctype html>
+<!-- GENERATED -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>POPKIN · Parameter reference</title>
+<style>
+:root{color-scheme:light dark;--page:#f7f8fa;--paper:#fff;--ink:#152738;--sub:#4f6275;--line:#d6dfe7;--blue:#005d70;--soft:#e3f2f3;--code:#132c3f;--sample:#d7f2f4}
+@media(prefers-color-scheme:dark){:root{--page:#101920;--paper:#162631;--ink:#e8eff3;--sub:#b2c2cd;--line:#334955;--blue:#8adce4;--soft:#20414c;--code:#0c171f;--sample:#c6efeb}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:1170px;margin:auto;padding:clamp(15px,4vw,50px)}
+header,nav,.meta{display:flex;gap:15px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:15px}
+header strong{font-size:18px;letter-spacing:3px;color:var(--blue)}
+header span,label,.label,small{color:var(--sub);font-size:14px;font-weight:500}
+h1{font-size:clamp(24px,4vw,35px);letter-spacing:-.04em;margin:24px 0 18px}
+h2{font:600 clamp(18px,2.3vw,24px)/1.45 ui-monospace,monospace;overflow-wrap:anywhere;margin:0}
+nav{align-items:end;margin-bottom:18px}
+nav label:first-child{flex:1 1 275px}
+nav label{flex:1 1 138px;min-width:0}
+input,select,button{font:inherit;color:var(--ink);background:var(--paper)}
+input,select{display:block;margin-top:5px;width:100%;border:1px solid var(--line);border-radius:8px;padding:10px 12px;height:46px;font-size:16px}
+.grid{display:grid;grid-template-columns:minmax(260px,37%) minmax(0,1fr);gap:18px;align-items:start}
+aside,article{background:var(--paper);border:1px solid var(--line);border-radius:12px;min-width:0}
+aside{overflow:hidden}
+#count{padding:12px 16px}
+#list{max-height:59vh;overflow:auto}
+button{cursor:pointer;text-align:left;display:block;width:100%;border:0;border-top:1px solid var(--line);padding:11px 15px;overflow-wrap:anywhere}
+button:hover,button[aria-pressed=true]{background:var(--soft)}
+button[aria-pressed=true]{box-shadow:inset 4px 0 var(--blue);color:var(--blue)}
+button small{display:block;font-size:12px;margin-top:3px}
+button code{font-size:14px}
+:focus-visible{outline:2px solid var(--blue);outline-offset:-3px}
+article{padding:clamp(15px,3vw,30px);overflow-wrap:anywhere}
+#location{display:inline-block;color:var(--blue);background:var(--soft);padding:4px 10px;border-radius:6px;font-weight:600;font-size:14px;margin:10px 0 0}
+p{margin:14px 0}
+pre,code{font-family:ui-monospace,Menlo,Consolas,monospace}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:14px;border-radius:8px;font-size:14px;margin:6px 0 12px;background:var(--page)}
+#example{background:var(--code);color:var(--sample);user-select:all;line-height:1.65}
+dl{display:grid;grid-template-columns:6em minmax(0,1fr);gap:9px 12px;padding-top:18px;border-top:1px solid var(--line);font-size:15px}
+dd{margin:0}dt{color:var(--sub)}
+summary{cursor:pointer;color:var(--blue)}
+#choices{margin-top:16px;display:grid;gap:12px}
+#choices:empty{display:none}
+#choices .option{border-left:3px solid var(--line);padding-left:12px}
+#choices .option.active{border-color:var(--blue)}
+#choices button{width:fit-content;border:0;border-radius:5px;background:var(--soft);color:var(--blue);padding:5px 9px}
+#choices button[aria-pressed=true]{background:var(--blue);color:var(--paper);box-shadow:none}
+#choices p{font-size:15px;margin:4px 0}
+#choices a{color:var(--blue);font-size:14px}
+@media(max-width:740px){.grid{grid-template-columns:minmax(0,1fr)}#list{max-height:180px}dl{grid-template-columns:5em minmax(0,1fr)}}
+</style>
+<main>
+<header><strong>POPKIN</strong><span>Population synthesis and stellar kinematics</span></header>
+<h1>Parameter reference</h1>
+<nav aria-label="Find a parameter">
+<label>Find a parameter, option or topic<input id="query" type="search" placeholder="Try fryer2012_rapid, wind, kick…" autocomplete="off" spellcheck="false"></label>
+<label>Calculation<select id="mode"><option value="">All modes</option></select></label>
+<label>Placement<select id="scope"><option value="">All fields</option><option value="outer">Top level</option><option value="evolution">Inside evolution</option><option value="milky_way">Inside milky_way</option></select></label>
+</nav>
+<div class="grid">
+<aside><div class="label" role="status" id="count"></div><div id="list"></div></aside>
+<article aria-live="polite" id="detail">
+<h2 id="name"></h2>
+<div id="location"></div>
+<p id="description"></p>
+<div class="label">Python example</div>
+<pre id="example"></pre>
+<div id="choices"></div>
+<dl id="meta"></dl>
+<details id="baseline"><summary>Model values before overrides</summary><pre id="values"></pre></details>
+</article>
+</div>
+</main>
+<script id="data" type="application/json">__PARAMETERS__</script>
+<script>
+const el=id=>document.getElementById(id)
+const records=JSON.parse(el('data').textContent)
+const modes=r=>Object.keys(r.examples)
+const names=r=>modes(r).map(x=>x.toUpperCase()).join(' · ')
+const id=r=>r.owner+'.'+r.name
+const placement=r=>r.path.includes('.')?r.path.split('.')[0]:'outer'
+const query=el('query'), mode=el('mode'), scope=el('scope')
+for(const m of new Set(records.flatMap(modes))) mode.add(new Option(m.toUpperCase(),m))
+let current=location.hash.slice(1)||'RunConfig.max_evolution_time'
+function show(r){
+  current=id(r)
+  el('name').textContent=r.path
+  el('location').textContent=placement(r)==='outer'?'Top level · '+names(r):'Inside '+placement(r)+' = '+r.owner+'(…)'
+  el('description').textContent=r.doc
+  const examples=x=>x.examples[mode.value]||x.examples.popbin||Object.values(x.examples)[0]
+  const options=el('choices')
+  options.replaceChildren()
+  el('example').textContent=examples(r)
+  if(r.choices.length){
+    const heading=document.createElement('div')
+    heading.className='label'
+    heading.textContent='Select an option to update the example'
+    options.append(heading)
+    const entries=[]
+    function select(c){
+      el('example').textContent=examples(c)
+      for(const item of entries){
+        item.button.setAttribute('aria-pressed',String(item.choice===c))
+        item.row.classList.toggle('active',item.choice===c)
+      }
+    }
+    for(const choice of r.choices){
+      const row=document.createElement('div'),button=document.createElement('button')
+      const key=document.createElement('code'),doc=document.createElement('p')
+      row.className='option'
+      key.textContent=choice.value+(choice.default?' (default)':'')
+      button.append(key)
+      button.onclick=()=>select(choice)
+      doc.textContent=choice.doc
+      row.append(button,doc)
+      if(choice.doi){
+        const link=document.createElement('a')
+        link.href='https://doi.org/'+choice.doi
+        link.textContent='DOI '+choice.doi
+        link.target='_blank'
+        link.rel='noopener noreferrer'
+        row.append(link)
+      }
+      entries.push({row,button,choice})
+      options.append(row)
+    }
+    const q=query.value.trim().toLowerCase()
+    select(r.choices.find(c=>c.label.toLowerCase()===q)||r.choices.find(c=>c.default))
+  }
+  el('meta').replaceChildren()
+  for(const [label,value] of [['Defined on',r.owner],['Available in',names(r)],['Type',r.dtype],['Default',r.default],['Unit',r.unit],['Options',r.rules.join(' / ')]]){
+    if(!value)continue
+    const dt=document.createElement('dt'),dd=document.createElement('dd')
+    dt.textContent=label;dd.textContent=value;el('meta').append(dt,dd)
+  }
+  el('baseline').hidden=!r.baseline
+  el('baseline').open=false
+  el('values').textContent=r.baseline
+  for(const btn of el('list').children)btn.setAttribute('aria-pressed',String(btn.dataset.key===current))
+}
+function findFields(records,query,mode,scope){
+  const words=query.trim().toLowerCase().split(/\s+/)
+  const filtered=records.filter(r=>{
+    if(mode&&!modes(r).includes(mode))return false
+    if(scope&&scope!==placement(r))return false
+    const keys=[r.path,r.owner,r.unit,...r.rules,...r.choices.map(c=>c.label+' '+(c.doi||''))].join(' ').toLowerCase()
+    const desc=[r.doc,...r.choices.map(c=>c.doc)].join(' ').toLowerCase().split(/[^a-z0-9]+/)
+    return words.every(w=>keys.includes(w)||desc.includes(w))
+  })
+  const q=query.trim().toLowerCase()
+  const exact=filtered.filter(r=>r.choices.some(c=>c.label.toLowerCase()===q))
+  if(exact.length)return exact
+  const rank=r=>r.name.toLowerCase()===q?0:r.name.toLowerCase().includes(q)?1:2
+  filtered.sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name))
+  return filtered
+}
+function refresh(){
+  const filtered=findFields(records,query.value,mode.value,scope.value)
+  el('count').textContent=filtered.length?filtered.length+' matching '+(filtered.length===1?'definition':'definitions'):'No matches. Check the filters or spelling.'
+  el('list').replaceChildren()
+  el('detail').hidden=!filtered.length
+  if(!filtered.length)return
+  for(const r of filtered){
+    const button=document.createElement('button')
+    button.dataset.key=id(r)
+    const code=document.createElement('code'),sub=document.createElement('small')
+    code.textContent=r.name;sub.textContent=r.owner+' · '+names(r)
+    button.append(code,sub)
+    button.onclick=()=>{show(r);location.hash=id(r)}
+    el('list').append(button)
+  }
+  show(filtered.find(r=>id(r)===current)||filtered[0])
+  const selected=el('list').querySelector('[aria-pressed=true]')
+  el('list').scrollTop=selected.offsetTop-el('list').firstElementChild.offsetTop
+}
+query.oninput=()=>{current='';refresh()}
+mode.onchange=scope.onchange=refresh
+window.onhashchange=()=>{current=location.hash.slice(1);refresh()}
+refresh()
+</script>
+</html>

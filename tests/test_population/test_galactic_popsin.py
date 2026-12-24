@@ -1,16 +1,16 @@
 """Milky Way POPSIN counts, birth metadata and zero-count transients."""
 
-from importlib import import_module
 from queue import SimpleQueue
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 
+from popkin import MilkyWayConfig, POPSINConfig
+from popkin.drivers._environment import BirthSamples
 from popkin.drivers._galactic_births import GalacticBirths
+from popkin.drivers._population import PopulationBatch
+from popkin.drivers.popsin import popsin_main
 from popkin.galaxies.MW.birth_sampling import BIRTH_COORDINATE_COLUMNS, PopulationBirthWindow
-
-popsin = import_module("popkin.drivers.popsin")
 
 
 class GalacticPopsinTests(unittest.TestCase):
@@ -23,16 +23,21 @@ class GalacticPopsinTests(unittest.TestCase):
         records["ini_rho"] = records["ini_x"] = 8.
         records["ini_vT"] = 220.
         queue = SimpleQueue()
-        with patch.multiple(
-            popsin, _WORKER_GALACTIC_BIRTHS=GalacticBirths(records, (window,), 100.),
-            _WORKER_FIXED_Z=None, _WORKER_ENRICHMENT_SAMPLES=None,
-            _WORKER_OUTPUT_QUEUES={"target": [queue]}, population_environment="milky_way",
-            target_popsin=[{"filename": "target", **target}], simplify_output=True,
-            popsin_output_columns=["time", "type", "event", "dt", "weight"],
-            enable_orbital_integration=orbit, enable_evolving_background=orbit,
-            info_orbit={"Galactocentric": ["rho"]},
-        ):
-            popsin.popsin_main((0, (mass, .02)))
+        config = POPSINConfig(
+            environment="milky_way",
+            targets=[{"filename": "target", **target}], simplify_output=True,
+            output_columns=["time", "type", "event", "dt", "weight"],
+            milky_way=MilkyWayConfig(
+                enable_orbital_integration=orbit, enable_evolving_background=orbit,
+                orbit_columns={"Galactocentric": ["rho"]}),
+        )
+        batch = PopulationBatch(
+            config=config, parameters=np.array([[mass, .02]]),
+            births=BirthSamples(galactic=GalacticBirths(records, (window,), 100.)),
+            fixed_Z=None, targets=(("target", config.targets[0]),),
+            output_queues={"target": [queue]},
+        )
+        popsin_main(batch, 0)
         return None if queue.empty() else queue.get_nowait()
 
     def test_orbit_does_not_change_birth_metadata_or_counts(self):

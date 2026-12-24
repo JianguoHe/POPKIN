@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from popkin.config.logger import get_logger
+from popkin.runtime.logger import get_logger
 from popkin.constants import c_light, pc
 from popkin.galaxies import MilkyWay
 from popkin.physics import m_dot_bh_hot_accretion, m_dot_edd

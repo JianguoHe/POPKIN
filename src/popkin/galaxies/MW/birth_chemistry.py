@@ -6,7 +6,7 @@ alpha window. The Gaussian-copula correlations use sequence-specific birth
 slopes calibrated on orbit replays with Ratcliffe et al. (2025, Fig. 5) as a
 prior. The 0–1 Gyr low-alpha window uses a Gaussian at fixed birth radius,
 and the central tracer inherits abundances from the oldest high-alpha
-parent. See tests/test_galaxies/Disk_Imig_Chemical_Calibration.py.
+parent. See validation/galaxies/Disk_Imig_Chemical_Calibration.py.
 """
 
 from collections.abc import Mapping
@@ -18,7 +18,7 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import ndtr, ndtri, roots_legendre
 
-from popkin.config import controls_default
+from popkin.config import model_defaults
 
 SOLAR_Z = 0.0142
 _YOUNG_SCATTER = 0.05  # dex, adopted in the POPKIN model
@@ -49,7 +49,7 @@ class YoungDiskMetallicity:
 
     def __init__(self, edges, probabilities, gradient=None):
         if gradient is None:
-            gradient = controls_default.milky_way_birth_metallicity_gradients["low_alpha_disk"][0., 1.]
+            gradient = model_defaults.milky_way_birth_metallicity_gradients["low_alpha_disk"][0., 1.]
         self.gradient = gradient
         keep = probabilities > 0.
         self._lower = edges[:-1][keep]
@@ -435,7 +435,7 @@ def _copula_quadrature():
 
 def _metallicity_gradients(overrides):
     """Merge and validate optional overrides for individual age windows."""
-    defaults = controls_default.milky_way_birth_metallicity_gradients
+    defaults = model_defaults.milky_way_birth_metallicity_gradients
     overrides = {} if overrides is None else overrides
     if not isinstance(overrides, Mapping) or set(overrides) - set(defaults):
         raise ValueError("metallicity_gradients keys must be low_alpha_disk or high_alpha_disk")
@@ -455,7 +455,7 @@ def _metallicity_gradients(overrides):
 def _copula_for_radial_cdf(sequence, epoch, radial, target=None):
     """Fit rho to the target regression slope of [M/H] on physical birth radius."""
     if target is None:
-        target = controls_default.milky_way_birth_metallicity_gradients[sequence][epoch]
+        target = model_defaults.milky_way_birth_metallicity_gradients[sequence][epoch]
     marginal = _tabulated_mdf(_MDF_TABLE[(sequence, *epoch)], rho=0.)
     if target == 0.:
         return marginal, target, 0.

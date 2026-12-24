@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from popkin.config import MilkyWayConfig
 from popkin.galaxies import MilkyWay
 from popkin.galaxies.MW.birth_sampling import BIRTH_COORDINATE_COLUMNS, PopulationBirthWindow
 
@@ -16,28 +17,19 @@ class GalacticBirths:
 
 
 def prepare_galactic_births(
-        population, bounds, n_systems, seed, *, max_evolution_time_myr,
-        qdf_parameters, bulge_parameters, bulge_transfer_fraction, logger,
-        enable_evolving_background=False, evolving_background_parameters=None,
-        metallicity_gradients=None,
+        population, bounds, n_systems, seed, *, max_evolution_time,
+        milky_way_config: MilkyWayConfig, logger,
 ):
     """Prepare the Galactic model and draw births in the parent process."""
-    galaxy = MilkyWay(Z=bounds, population=population,
-                      bulge_transfer_fraction=bulge_transfer_fraction,
-                      metallicity_gradients=metallicity_gradients)
-    galaxy.prepare_birth_sampler(
-        qdf_parameters=qdf_parameters,
-        bulge_parameters=bulge_parameters,
-        enable_evolving_background=enable_evolving_background,
-        evolving_background_parameters=evolving_background_parameters,
-    )
+    galaxy = MilkyWay(Z=bounds, population=population, milky_way_config=milky_way_config)
+    galaxy.prepare_birth_sampler()
     windows = galaxy.population_birth_windows()
     if not windows:
         raise ValueError("No Milky Way formation mass in the configured Z interval")
     required_end_myr = max(window.tau_max for window in windows) * 1e3
-    if max_evolution_time_myr < required_end_myr:
+    if max_evolution_time < required_end_myr:
         raise ValueError(
-            f"This Milky Way metallicity interval requires max_evolution_time_myr >= {required_end_myr:g} Myr"
+            f"This Milky Way metallicity interval requires max_evolution_time >= {required_end_myr:g} Myr"
         )
     births, birth_windows = galaxy.sample_population_births(n_systems, rng=seed)
     total_formed_mass = sum(window.formed_mass for window in birth_windows)
@@ -88,8 +80,11 @@ def galactic_birth_columns(birth, window, rate, num):
     return data
 
 
-def add_galactic_output_columns(columns, environment_columns):
-    selected = environment_columns.get("milky_way", [])
+def add_galactic_output_columns(columns, selected):
+    """Append exactly the Galactic environment fields selected by the user.
+
+    The default configuration places ``tau_min`` and ``tau_max`` immediately
+    after ``origin``.  Custom configurations are respected as written: fields
+    omitted by the user are not added or reordered here.
+    """
     columns.extend(name for name in selected if name not in columns)
-    if "origin" in selected:
-        columns.extend(name for name in ("tau_min", "tau_max") if name not in columns)

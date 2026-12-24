@@ -2,8 +2,8 @@
 
 The disk components describe low- and high-alpha populations. Their age
 histories may overlap; their kinematics and birth-radius distributions are
-configured separately in ``controls_default.milky_way_disk_qdf_parameters`` and
-``controls_default.milky_way_birth_radial_fractions``.
+configured separately in ``model_defaults.milky_way_disk_qdf_parameters`` and
+``model_defaults.milky_way_birth_radial_fractions``.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from popkin.config import controls_default
+from popkin.config import model_defaults
 
 
 class StellarComponent:
@@ -99,12 +99,13 @@ class _BinnedPopulation(StellarComponent):
 class DiskPopulation(_BinnedPopulation):
     """A low- or high-alpha disk sequence with the tabulated birth history."""
 
-    def __init__(self, sequence: str):
+    def __init__(self, sequence: str, sfr_bins=None):
         if sequence not in ("low_alpha_disk", "high_alpha_disk"):
             raise ValueError("sequence must be 'low_alpha_disk' or 'high_alpha_disk'")
         self.sequence = sequence
-        super().__init__(sequence, controls_default.milky_way_sfh_edges_gyr,
-                         controls_default.milky_way_disk_sfr_msun_per_year[sequence])
+        if sfr_bins is None:
+            sfr_bins = model_defaults.milky_way_disk_sfr_msun_per_year[sequence]
+        super().__init__(sequence, model_defaults.milky_way_sfh_edges_gyr, sfr_bins)
 
     def _transfer_to_bulge(self, mass_fraction):
         """Remove a fraction of the donor bin and return its central population."""

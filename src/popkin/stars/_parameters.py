@@ -1,0 +1,43 @@
+"""Expose plain scalars to Numba. The compiled classes never take a Python settings object."""
+
+from popkin.config.stellar import bind_stellar
+
+_settings = bind_stellar().evolution
+
+compact_star_max_timestep = _settings.compact_star_max_timestep
+radial_change_fraction = _settings.radial_change_fraction
+initial_spin_scheme = _settings.initial_spin_scheme
+ccsn_remnant_prescription = _settings.ccsn_remnant_prescription
+ccsn_remnant_maltsev_fallback = _settings.ccsn_remnant_maltsev_fallback
+ccsn_remnant_maltsev_fallback_model = _settings.ccsn_remnant_maltsev_fallback_model
+ccsn_kick_prescription = _settings.ccsn_kick_prescription
+ccsn_kick_maxwellian_sigma = _settings.ccsn_kick_maxwellian_sigma
+ccsn_kick_lognormal_mu = _settings.ccsn_kick_lognormal_mu
+ccsn_kick_lognormal_sigma = _settings.ccsn_kick_lognormal_sigma
+ccsn_kick_lognormal_vmax = _settings.ccsn_kick_lognormal_vmax
+ccsn_kick_bh_scaling = _settings.ccsn_kick_bh_scaling
+ecsn_kick_maxwellian_sigma = _settings.ecsn_kick_maxwellian_sigma
+aic_kick_maxwellian_sigma = _settings.aic_kick_maxwellian_sigma
+wind_model = _settings.wind_model
+reimers_eta = _settings.reimers_eta
+reimers_tidal_enhancement = _settings.reimers_tidal_enhancement
+wr_hamann_wind_factor = _settings.wr_hamann_wind_factor
+lbv_belczynski_wind_factor = _settings.lbv_belczynski_wind_factor
+wind_bhl_factor = _settings.wind_bhl_factor
+wind_velocity_scale = _settings.wind_velocity_scale
+wind_angular_momentum_efficiency = _settings.wind_angular_momentum_efficiency
+magnetic_braking_prescription = _settings.magnetic_braking_prescription
+magnetic_braking_radius_exponent = _settings.magnetic_braking_radius_exponent
+mass_accretion_model = _settings.mass_accretion_model
+wd_supercritical_accretion_model = _settings.wd_supercritical_accretion_model
+max_wd_mass_stable_mt_to_ns_bh = _settings.max_wd_mass_stable_mt_to_ns_bh
+wd_nova_retention_fraction = _settings.wd_nova_retention_fraction
+mass_transfer_eddington_factor = _settings.mass_transfer_eddington_factor
+ce_alpha = _settings.ce_alpha
+ce_lambda_prescription = _settings.ce_lambda_prescription
+ce_internal_energy_fraction = _settings.ce_internal_energy_fraction
+ce_allow_hg_survival = _settings.ce_allow_hg_survival
+chandrasekhar_mass = _settings.chandrasekhar_mass
+ecsn_core_mass_threshold = _settings.ecsn_core_mass_threshold
+max_ns_mass = _settings.max_ns_mass
+wd_use_modified_mestel_cooling = _settings.wd_use_modified_mestel_cooling

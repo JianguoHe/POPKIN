@@ -20,8 +20,9 @@ interstellar-medium properties, and observable post-processing such as
 compact-binary gravitational-wave signal-to-noise ratios, isolated black-hole
 accretion, and microlensing observables.
 
-> Version 1.0.0: POPKIN's first stable release. Development continues on `main`.
-> For reproducibility, use a tagged release and record the version in your work.
+> This guide describes the development checkout and its Python configuration
+> API. When reproducing a published calculation, use the matching revision
+> of the code and its documentation.
 
 ## 💡 Why POPKIN
 Modern compact-object surveys increasingly require models that do more than
@@ -110,26 +111,35 @@ survey models are future extensions.
   disruption change a system's velocity state.
 - Present-day Galactocentric and sky-coordinate outputs for synthetic sources.
 
-To use the v1 evolving Milky Way reference for a population run, set the
-following in `inlist.py`:
+The evolving Milky Way reference uses the following options. The
+[Galactic example](examples/milky_way/run.py) demonstrates the background
+with the optional bar and spiral switched off.
 
 ```python
-enable_orbital_integration = True
-enable_evolving_background = True  # False by default
-enable_smbh = False           # Set True to include Sgr A*
-enable_galactic_bar = True     # False by default
-enable_galactic_spiral = True  # False by default
+from popkin import MilkyWayConfig, POPBINConfig
+
+config = POPBINConfig(
+    environment="milky_way",
+    milky_way=MilkyWayConfig(
+        enable_orbital_integration=True,
+        enable_evolving_background=True,
+        enable_smbh=False,
+        enable_bar=True,
+        enable_spiral=True,
+    ),
+)
 ```
 
 The default early disk mass and halo amplitude are 45% and 65% of their
 present values at 12 Gyr lookback. The default qDF vertical velocity scales
 were selected against present-day disk heights with the evolving model;
 the youngest low-alpha window is unchanged. See the
-[calibration and reproduction notes](tests/test_galaxies/Milky_Way_Time_Dependent_Model.md).
+[calibration and reproduction notes](validation/galaxies/Milky_Way_Time_Dependent_Model.md).
 
-Overrides fill in only the specified keys. See `milky_way_disk_qdf_parameters`,
-`milky_way_evolving_background_parameters`, `milky_way_bar_parameters`, and
-`milky_way_spiral_parameters` in `controls_default.py`.
+The `milky_way=MilkyWayConfig(...)` field holds SFH, birth-radius, chemistry,
+qDF, bulge, output-column and orbit settings. Model dictionaries accept
+partial overrides. See the [population parameter reference](docs/parameters/population.md)
+and the [Milky Way parameter reference](docs/parameters/milkyway.md).
 The evolving background grows the disk and halo, shifts the disk from compact to
 extended, and recovers `MWPotential2014` today. If enabled, the disk qDF, its
 circular angular momentum curve and its guiding-radius weights use the smooth
@@ -146,11 +156,11 @@ When background evolution is disabled, disk birth sampling uses `MWPotential2014
 Bar, spiral and Sgr A* terms affect only orbit integration. The separate central
 birth tracer still uses `MWPotential2014`. Circular and escape speeds reported
 along the orbit use the present-day axisymmetric reference, including Sgr A*
-if `enable_smbh` is on. Time-dependent orbit integration requires `galpy` with
+if `milky_way.enable_smbh` is on. Time-dependent orbit integration requires `galpy` with
 its C extension (tested with 1.12.1).
 
 The separate old central birth tracer is controlled by
-`milky_way_bulge_transfer_fraction` (default `0.5`): it takes that fraction of
+`milky_way.bulge_transfer_fraction` (default `0.5`): it takes that fraction of
 all high-alpha mass formed at 12–13 Gyr. Tracer births keep
 their age and chemical sequence and receive lowered-isothermal positions and
 velocities within their original annulus. Each annulus must supply its share of
@@ -172,21 +182,11 @@ the tracer mass. Setting the fraction to `0.0` disables the separate tracer.
 
 We recommend installing POPKIN in a dedicated Conda environment.
 
-Run the clone command in the directory where you want to place the POPKIN
-source tree:
+Clone the development branch to follow this guide.
 
 ```bash
-# Choose ONE of the following commands.
-
-# Stable release (recommended for reproducible calculations)
-git clone --branch v1.0.0 https://github.com/JianguoHe/POPKIN.git POPKIN
-
-# Development version (latest changes on main)
 git clone https://github.com/JianguoHe/POPKIN.git POPKIN
 ```
-
-Check the [latest stable release](https://github.com/JianguoHe/POPKIN/releases/latest)
-for the current version tag and replace `v1.0.0` above if needed.
 
 After cloning, create and activate the Conda environment with the runtime
 and build prerequisites:
@@ -250,74 +250,77 @@ Install that optional module's dependency with
 
 ## 📖 Quick Start
 
-POPKIN is designed to run from a user workspace. A workspace contains the main
-configuration file, program-specific configuration files, a `run.py` entry
-script, and output directories. Start a new calculation by copying the template
-workspace:
+Choose one [example](examples/README.md) and copy its directory. This small
+binary population calculation uses a fixed metallicity and two workers.
 
 ```bash
-cp -r work_template my_popkin_run
-cd my_popkin_run
-python run.py
+cp -R examples/popbin work_binaries
+python work_binaries/run.py
 ```
 
-The selected program is controlled by `program` in `inlist.py`:
-
-```python
-program = "sse"  # "sse", "bse", "popsin", or "popbin"
-```
-
-Program-specific settings are placed in the corresponding configuration file:
-
-- `inlist_sse.py` for single-star evolution.
-- `inlist_bse.py` for binary-star evolution.
-- `inlist_popsin.py` for single-star population synthesis.
-- `inlist_popbin.py` for binary population synthesis.
-
-Runtime logs are written to `logs/`, and simulation outputs are written under
-`data/` unless a custom output directory is configured.
+Edit `work_binaries/run.py` to change the calculation. The example writes
+`data/popbin/binaries_Z002.parquet` and `logs/popkin.log` inside the copy.
+For all four modes in one file, copy [work_template/run.py](work_template/run.py)
+into your working directory. Run `python run.py` for the default single star,
+or choose a mode with `python run.py bse`, `python run.py popsin` or
+`python run.py popbin`. The population sections use Milky Way births and
+select black holes. The file also gives settings for a small fixed-Z test.
 
 ## ⚙️ Configuration Model
 
-Default parameters are defined in
-`src/popkin/config/controls_default.py`. User workspaces override these defaults
-through local configuration files.
+**Where does a parameter go?** Open the [parameter index](docs/parameters/index.md)
+or open [the searchable reference](docs/parameters/index.html) locally.
+Look up a keyword from the terminal without starting a simulation.
 
-### Main Configuration
+```bash
+python -m popkin describe max_evolution_time
+python -m popkin describe fryer2012_rapid
+python -m popkin describe n_grid --mode popbin
+python -m popkin describe jit_enabled --mode popsin
+python -m popkin search wind
+```
 
-`inlist.py` controls global runtime and physical settings, including:
+`max_evolution_time` goes directly on any of the four run classes.
+`wind_model` belongs inside `evolution=EvolutionConfig(...)`.
+In Python, use `popkin.describe("wind_model")` or `popkin.search("wind")`.
+Look up a model by its value with `popkin.describe("fryer2012_rapid")`
+or compare the [four remnant prescriptions](docs/parameters/evolution.md#ccsn_remnant_prescription).
 
-- selected program (`sse`, `bse`, `popsin`, or `popbin`);
-- metallicity model;
-- initial mass function, binary system fraction, and initial binary distributions;
-- multiprocessing and JIT options;
-- Galactic orbit integration and gravitational-wave SNR switches;
-- common-envelope, mass-transfer, stellar-wind, magnetic-braking, and
-  supernova prescriptions;
-- natal-kick models, including a Maxwellian CCSN kick model with the
-  Disberg & Mandel 2025 correction to the Hobbs et al. scale parameter, and an
-  optional Disberg & Mandel 2025 lognormal CCSN kick model.
+One Python file defines a calculation. Choose a configuration class, supply
+the parameters you want to change and pass the object to `run`. The returned
+path points to the output directory.
 
-### Program-Specific Configuration
+```python
+from popkin import BSEConfig, EvolutionConfig, run
 
-Program-specific files control settings that depend on the selected calculation:
+config = BSEConfig(
+    m1=20.0, m2=2.0, period=1000.0, metallicity=0.02,
+    evolution=EvolutionConfig(ce_alpha=0.8),
+)
 
-- initial stellar or binary parameters;
-- population-synthesis grids and initial distributions;
-- source-selection criteria;
-- output columns;
-- output format and precision;
-- optional custom data directories for population-synthesis runs.
+if __name__ == "__main__":
+    output = run(config, workspace="work_binary")
+    print(output)
+```
 
-Because these files are Python modules, users can define variables, lists,
-dictionaries, and expressions directly.
+| Configuration | Calculation | Example |
+| --- | --- | --- |
+| `SSEConfig` | One star | [Metallicity comparison](examples/sse/run.py) |
+| `BSEConfig` | One binary | [Binary evolution](examples/bse/run.py) |
+| `POPSINConfig` | Single-star population | [Remnants](examples/popsin/run.py) · [Galactic orbits](examples/milky_way/run.py) |
+| `POPBINConfig` | Binary population | [Fixed Z](examples/popbin/run.py) · [Cosmic births](examples/cosmos/run.py) |
+
+See the [configuration guide](docs/configuration.md) for defaults, target
+filters, output columns and parameter scans. Stellar prescriptions and JIT
+are fixed when the stellar kernels first load. Use a fresh process for
+different `EvolutionConfig` values or a different `jit_enabled` setting.
+Only run Python scripts you trust.
 
 ## 🧭 Running Modes
 
 ### Single-Star Evolution
 
-Use `program = "sse"` in `inlist.py`, set the metallicity in `inlist.py`,
-and configure the stellar mass and output options in `inlist_sse.py`.
+Use `SSEConfig(mass=10.0, metallicity=0.02)` to evolve a ten-solar-mass star.
 
 The underlying class can also be used directly:
 
@@ -331,8 +334,8 @@ star_track = star.data
 
 ### Binary-Star Evolution
 
-Use `program = "bse"` in `inlist.py`, set the metallicity in `inlist.py`,
-and configure the initial binary in `inlist_bse.py`.
+Use `BSEConfig(m1=20., m2=10., period=1000.)` for a binary with an initial
+period of 1000 days. Alternatively, specify `sep` in solar radii.
 
 The core binary class can be used directly:
 
@@ -349,7 +352,7 @@ binary_track = binary.data
 
 ### Population Synthesis
 
-Use `program = "popsin"` or `program = "popbin"` in `inlist.py`.
+Use `POPSINConfig` for single stars or `POPBINConfig` for binaries.
 
 Both programs default to `binary_fraction = "offner2023"`. This is POPKIN's
 fit to the total multiplicity fractions in Table 1 of Offner et al. (2023).
@@ -358,38 +361,34 @@ above the highest mass bin, which ends at 50 solar masses. Set
 `binary_fraction = "haaften2013"` to reproduce the previous prescription, or
 use a number in `[0, 1]` for a constant fraction.
 
-`popsin` evolves a one-dimensional grid of single-star initial masses.
-`popbin` evolves a multi-dimensional binary initial-parameter grid. POPKIN
-applies the configured source-selection criteria, writes batch outputs
-asynchronously, and merges a final catalogue for each run.
+`popsin` samples single-star initial masses, and `popbin` samples the binary
+initial parameter space. POPKIN applies the configured source-selection criteria,
+writes batch outputs asynchronously, and merges a final catalogue for each run.
 
-Set `binary_mass_ratio_scheme`, `binary_ecc_scheme`, and `binary_orbit_scheme`
-in `inlist.py` alongside the IMF and binary fraction. These choose the underlying
-population distributions. In `inlist_popbin.py`, set the grid size and the ranges
-to sample: `m1_range`, `m2_range`, and either `log10_P_range` for `sana2012` or
-`sep_range` for `hurley2002`. An existing `inlist_popbin.py` that still sets a
-scheme takes precedence over `inlist.py`; remove the old assignment when moving it.
+Both programs default to `sampling_method="jitter"`, which draws a point
+inside each sampling cell. The default `sampling_seed=1` makes the draws
+repeatable. Use `sampling_method="grid"` for fixed coordinates, including
+both endpoints when there is more than one point along an axis.
 
-Population synthesis reads `metallicity_range_for_pop[population_environment]`.
-With no environment (`None`), it runs the full initial-parameter grid at each
-listed metallicity (by default `0.01`, `0.02`, and `0.03`). The `"cosmos"` entry requires a `(Z_min, Z_max)` tuple and samples a
-continuous metallicity distribution. The `None` entry accepts a scalar or a
-list for fixed or separate evolution runs. An omitted environment entry falls
-back to its configured `metallicity_range_for_pop` default.
+For binaries, choose `binary_mass_ratio_scheme`, `binary_ecc_scheme` and
+`binary_orbit_scheme` on `POPBINConfig`. Set `n_grid`, `m1_range`, `m2_range`
+and either `log10_period_range` for `sana2012` or `sep_range` for `hurley2002`.
 
-The Milky Way requires a continuous `(Z_min, Z_max)` interval and defaults
-to `(0.0001, 0.06)`. For a narrower sample, set, for example,
-`metallicity_range_for_pop = {"milky_way": (0.002, 0.003)}`.
+For `environment=None`, supply one Z or a list of Z values as `metallicity`.
+The default runs the full grid at Z = 0.01, 0.02 and 0.03. The `"cosmos"`
+and `"milky_way"` environments use a continuous interval. The respective
+defaults are `(0.0001, 0.03)` and `(0.0001, 0.06)`. Use
+`metallicity=(0.002, 0.003)` to select a narrower interval.
+
 Milky Way and cosmic POPSIN and POPBIN catalogues record `Z_birth` (the sampled birth
 metallicity) and `Z` (the metallicity used in evolution, clipped to the
 stellar fit range of 0.0001–0.03).
 
-For Milky Way POPBIN, set `enable_gw_snr = True` in `inlist.py` to calculate
-compact-binary SNRs through LEGWORK. This setting replaces `calculate_gw_snr`.
-The default (LISA, four years, Robson et al. foreground) is unchanged. For a
+For Galactic binaries, set `enable_gw_snr=True` on `POPBINConfig` to calculate
+compact-binary SNRs through LEGWORK. The default uses LISA, four years and
+the Robson et al. foreground. For a
 six-year run without the foreground, use
-`gw_snr_parameters = {"t_obs_yr": 6.0, "confusion_noise": None}`. See the GW
-configuration block in `controls_default.py` for other LEGWORK options.
+`gw_snr_parameters = {"t_obs_yr": 6.0, "confusion_noise": None}`. See the [GW settings](docs/parameters/popbin.md#gw_snr_parameters) for other LEGWORK options.
 
 In Milky Way POPSIN and POPBIN, each system gets one birth component, age window,
 metallicity, and initial phase-space point before evolution. The component
@@ -397,14 +396,15 @@ and window are drawn in proportion to the stellar mass formed within the
 requested metallicity interval. Within that window, the sampler draws metallicity
 and birth radius from their joint distribution. For the low-alpha disk at
 0–1 Gyr, [M/H] at a fixed birth radius has a Gaussian scatter of 0.05 dex.
-Its mean is zero at 8 kpc and decreases outward by 0.04 dex per kpc. Older disk windows use
+Its mean is zero at 8 kpc and decreases outward by 0.074 dex per kpc
+with the default gradient. Older disk windows use
 a Gaussian copula. The calibrated qDF supplies each disk's phase space at
 the sampled radius, and the bulge uses its own tracer distribution.
 Each system has one Galactic orbit history. Both drivers count forward steps
 only in the assigned one-Gyr window `[tau_min, tau_max)`. `dt` remains the
 original step duration in Myr, so `num = rate * dt * 1e6`.
 The default Galactic output also records `tau_min` and `tau_max` in Gyr.
-`max_evolution_time_myr` must cover the oldest birth window with mass in the
+`max_evolution_time` must cover the oldest birth window with mass in the
 chosen metallicity interval.
 
 POPSIN uses the IMF weight multiplied by the single-star fraction. A star
@@ -467,62 +467,54 @@ python run.py
 
 ## 📊 Outputs
 
-The output structure is workspace based. A new workspace copied from
-`work_template/` has the following layout:
+A workspace contains a single `run.py` plus the `data/` and `logs/`
+directories created during execution. The default output directory is
+`data/<program>/`. Set `data_dir` to choose another location.
 
-```text
-my_popkin_run/
-├── data/             # simulation catalogues and intermediate batches
-├── logs/             # runtime logs
-├── inlist.py
-├── inlist_sse.py
-├── inlist_bse.py
-├── inlist_popsin.py
-├── inlist_popbin.py
-└── run.py
-```
+Select fields with `output_columns`. Population runs also accept
+`output_format` with choices `"parquet"` (default), `"csv"`, `"hdf5"` and
+`"npy"`. The output manager writes intermediate batches and merges them
+after all workers finish. Individual evolution tracks are CSV files.
 
-Output columns are configured in the program-specific inlist files. Large
-binary-population outputs are handled by `OutputManager`, which writes
-intermediate batches and merges the final catalogue after the worker pool
-finishes.
-
-For population-synthesis runs (`popsin` and `popbin`), merged catalogue outputs
-support `parquet`, `csv`, `hdf5`, and `npy` formats, controlled by the relevant
-inlist file. `parquet` is the default and is recommended for large catalogues
-because it is compact and fast to read, while `csv` is mainly useful for small,
-human-readable outputs. Single-track `sse` and `bse` runs write CSV evolution
-tracks.
-
-The target's `filename` in `target_popsin` or `target_popbin` sets the base
-name. Both Milky Way modes use this name without a metallicity suffix (e.g.
-`BH.parquet`). Runs without an environment and `cosmos` runs add a suffix
-for each metallicity (e.g. `BH_Z002.parquet` for `Z=0.02`). To keep separate
-Milky Way runs in the same output directory, give their targets different
-base names.
+Each entry in `targets` needs a unique base
+`filename`. Both `milky_way` and `cosmos` use that name directly, for example
+`BH.parquet`. With `environment=None`, each metallicity gets
+its own suffix, such as `BH_Z002.parquet` for `Z=0.02`. Use distinct output
+directories or base names to keep previous results.
 
 ## 🏗️ Project Structure
 
 ```text
 POPKIN/
 ├── src/popkin/
-│   ├── config/              # user configuration, paths, logging, output manager
-│   ├── drivers/             # sse, bse, popsin, and popbin entry points
-│   ├── stars/               # single-star and binary-star evolution physics
-│   ├── galaxies/            # Milky Way model and planned external-galaxy modules
-│   ├── kinematics/          # orbit integration and astrometry utilities
-│   ├── binding_energy/      # common-envelope binding-energy prescriptions
-│   ├── metallicity/         # metallicity-dependent stellar fitting coefficients
+│   ├── config/              # parameter definitions, validation and lookup
+│   ├── drivers/             # workspace entry point and simulation workflows
+│   ├── runtime/             # logging, JIT and parallel execution
+│   ├── io/                  # record selection, writers and catalogue merging
+│   ├── stars/               # stellar and binary evolution
+│   │   ├── binding_energy/  # common-envelope prescriptions and tables
+│   │   └── metallicity/     # metallicity-dependent stellar coefficients
+│   ├── population/          # distributions, sampling, metallicity and selection
+│   ├── galaxies/            # Milky Way and experimental galaxy models
+│   ├── cosmos/              # cosmic formation history and event rates
+│   ├── kinematics/          # orbit integration, rotations and astrometry
 │   ├── physics/             # reusable physics relations
-│   ├── observables/         # GW, accretion, microlensing, and survey utilities
-│   ├── constants.py         # physical constants and structured output dtypes
-│   └── utils.py             # shared utility functions
-├── tests/                   # development tests and validation scripts
+│   ├── observables/         # GW, accretion, lensing, photometry and surveys
+│   ├── constants.py         # physical constants and unit conversions
+│   └── tracks.py            # evolution record types and conversions
+├── docs/                    # configuration, parameter reference and architecture
+├── scripts/                 # parameter manual generator
+├── examples/                # small runnable calculations
+├── tests/                   # automated regression tests
+├── validation/              # physical calibration and research figures
 ├── work_template/           # user workspace template
 ├── environment.yml
 ├── pyproject.toml
 └── README.md
 ```
+
+See the [architecture guide](docs/architecture.md) for the driver workflow,
+environment-specific outputs and module responsibilities.
 
 ## 🔭 Observables and Post-processing
 
@@ -549,8 +541,11 @@ functions can be added in future versions.
 
 ## 🛠️ Development Notes
 
-POPKIN uses Numba conditionally. If `jit_enabled = True`, the stellar-evolution
-classes are compiled before large population-synthesis calculations. On
+Set `jit_enabled` directly on the program configuration. SSE and BSE default
+to `False` to avoid compilation overhead for a single track. POPSIN and
+POPBIN default to `True` to share compiled code across the grid. For a small
+test, try `POPBINConfig(jit_enabled=False, environment=None, metallicity=0.02, n_grid=3)`.
+With JIT enabled, population drivers warm up Numba before starting workers. On
 Unix-like systems, the population-synthesis drivers use the `fork`
 multiprocessing start method so worker processes can inherit warmed-up compiled
 state through copy-on-write memory sharing.
@@ -561,17 +556,17 @@ source-selection criteria to keep outputs manageable.
 
 ## 🧪 Testing and Validation
 
-Run the automated regression tests from the repository root with:
+In the POPKIN environment, install the optional test dependencies and run
+pytest from the repository root.
 
 ```bash
-OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m unittest -v tests/*/test_*.py
+python -m pip install -e ".[test,photometry]"
+OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m pytest -q
 ```
 
-The Milky Way birth-integration tests need Agama and galpy and skip when either
-is unavailable. Figure-generation and calibration scripts are run separately;
-they may need the optional plotting dependency and may write figures or
-diagnostic files. See [`tests/README.md`](tests/README.md) and the
-[Milky Way figure guide](tests/test_galaxies/README.md).
+See the [test guide](tests/README.md) for focused runs and the
+[validation guide](validation/README.md) for research scripts, calibration
+data and figure reproduction.
 
 ## 📝 Citation
 

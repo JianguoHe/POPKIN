@@ -7,18 +7,19 @@ import warnings
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from scipy.special import ndtr
 from scipy.stats import ks_2samp
 
-from popkin.config import controls_default
-from popkin.config.controls_default import metallicity_range_for_pop
+from popkin.config import model_defaults
+from popkin.config.model_defaults import metallicity_range_for_pop
 from popkin.galaxies import MilkyWay
 from popkin.galaxies.MW.agama_sampling import _DiskPotential, _agama_potential, _fit_guiding_radius_weights
 from popkin.galaxies.MW.birth_chemistry import SOLAR_Z, metallicity_marginal
 from popkin.galaxies.MW.birth_radial import DiskBirthRadialProfile
 from popkin.galaxies.MW.birth_sampling import _DONOR_KEY
 from popkin.galaxies.MW.potential import TIME_UNIT_GYR, _background_parameters, galactic_orbit_potentials
-from popkin.utils import population_metallicity_setup, population_track_metallicities
+from popkin.population.metallicity import population_metallicity_setup, population_track_metallicities
 
 
 class MetallicitySettingTests(unittest.TestCase):
@@ -31,22 +32,22 @@ class MetallicitySettingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tuple"):
             MilkyWay(Z=.01)
         with self.assertRaisesRegex(ValueError, "tuple"):
-            population_metallicity_setup("milky_way", {"milky_way": .01})
+            population_metallicity_setup("milky_way", .01)
 
     def test_milky_way_defaults_to_one_continuous_batch(self):
         setting = metallicity_range_for_pop["milky_way"]
         self.assertEqual(MilkyWay().Z, (.0001, .06))
-        plan = population_metallicity_setup("milky_way", {})
+        plan = population_metallicity_setup("milky_way")
         self.assertEqual(plan.mode, "continuous")
         self.assertEqual(plan.bounds, setting)
         self.assertEqual(plan.setting, setting)
         self.assertEqual(plan.batches[0].mode, "continuous")
 
     def test_non_galactic_runs_keep_separate_metallicities(self):
-        none_plan = population_metallicity_setup(None, metallicity_range_for_pop)
+        none_plan = population_metallicity_setup(None)
         self.assertEqual(none_plan.mode, "discrete")
         self.assertEqual(none_plan.values, (.01, .02, .03))
-        cosmos_plan = population_metallicity_setup("cosmos", {"cosmos": (.002, .003)})
+        cosmos_plan = population_metallicity_setup("cosmos", (.002, .003))
         self.assertEqual(cosmos_plan.mode, "continuous")
         self.assertEqual(cosmos_plan.bounds, (.002, .003))
 
@@ -92,6 +93,7 @@ class QDFCalibrationRetryTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("agama") and importlib.util.find_spec("galpy"),
                      "requires Agama and galpy")
+@pytest.mark.integration
 class AgamaBirthIntegrationTests(unittest.TestCase):
     prepare_options = dict(bulge_spatial_grid=(16, 16))
 
@@ -216,8 +218,8 @@ class AgamaBirthIntegrationTests(unittest.TestCase):
 
     def test_action_calibration_matches_radial_targets_and_changes_fixed_radius_mix(self):
         galaxy = self.prepare(MilkyWay(Z=(.0001, .06)))
-        edges = controls_default.milky_way_birth_radius_edges_kpc
-        fractions = controls_default.milky_way_birth_radial_fractions["low_alpha_disk"][(3., 5.)]
+        edges = model_defaults.milky_way_birth_radius_edges_kpc
+        fractions = model_defaults.milky_way_birth_radial_fractions["low_alpha_disk"][(3., 5.)]
         disk = galaxy._birth_sampler.disks[2]
         weight = disk.action_weight
         profile = disk.radial_profile

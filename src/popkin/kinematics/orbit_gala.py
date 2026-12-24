@@ -18,7 +18,7 @@ driver/import path manually.
 # import gala.dynamics as gd
 # import gala.potential as gp
 #
-# from popkin.utils import rotate_velocity_offset_to_galactocentric
+# from popkin.kinematics.rotations import rotate_velocity_offset_to_galactocentric
 #
 #
 # mw = gp.MilkyWayPotential(version="latest")

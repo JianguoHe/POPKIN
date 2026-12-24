@@ -1,10 +1,6 @@
 """Initial distribution settings for binary systems."""
 
-from ..config.controls_default import (
-    binary_mass_ratio_scheme as DEFAULT_MASS_RATIO_SCHEME,
-    binary_orbit_scheme as DEFAULT_ORBIT_SCHEME,
-    binary_ecc_scheme as DEFAULT_ECCENTRICITY_SCHEME,
-)
+from ..config import POPBINConfig
 
 
 class BinaryInitialConditions:
@@ -16,9 +12,9 @@ class BinaryInitialConditions:
 
     def __init__(
             self,
-            mass_ratio_scheme: str = DEFAULT_MASS_RATIO_SCHEME,
-            orbit_scheme: str = DEFAULT_ORBIT_SCHEME,
-            ecc_scheme: str = DEFAULT_ECCENTRICITY_SCHEME,
+            mass_ratio_scheme: str = POPBINConfig.binary_mass_ratio_scheme,
+            orbit_scheme: str = POPBINConfig.binary_orbit_scheme,
+            ecc_scheme: str = POPBINConfig.binary_ecc_scheme,
     ):
         if mass_ratio_scheme != "uniform":
             raise ValueError("mass_ratio_scheme currently supports only 'uniform'")

@@ -1,6 +1,6 @@
 """Mass-transfer stability criteria for main-sequence/subgiant donors."""
 
-from popkin.utils import conditional_njit
+from popkin.runtime.jit import conditional_njit
 
 
 @conditional_njit

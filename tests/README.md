@@ -1,18 +1,31 @@
-# Tests and publication figures
+# Automated tests
 
-Run the regression tests from the repository root in the POPKIN environment:
+Use the POPKIN environment described in the [installation guide](../README.md).
+The galaxy and orbit tests require galpy at collection time. Install Agama
+and the optional photometry dependencies to exercise all features.
 
-```sh
-OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 python -m unittest -v tests/*/test_*.py
+```bash
+python -m pip install -e ".[test,photometry]"
+export OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
+python -m pytest -q
+python -m pytest -q tests/test_drivers
+python -m pytest -q -m "not integration"
+python -m pytest -q -m integration
 ```
 
-The Milky Way birth integration tests need both Agama and galpy and skip in
-minimal environments where either is missing. The other scripts are run manually
-to prepare figures or reproduce input tables.
+The default command includes all tests. The integration marker selects
+the full Galactic sampler and the orbit test modules. The other tests
+include stellar physics, configuration, selection, counts, photometry
+and cosmological event rates.
 
-The figure scripts require Matplotlib. Install the optional plotting extra from
-the repository root with `python -m pip install -e ".[plots]"` if it is not
-already available in the environment.
+Pytest collects both test functions and `unittest.TestCase` methods.
+Keep new automated tests in `tests/test_*/test_*.py` and write generated
+outputs to a temporary directory. The disk chemistry regression uses the
+reference CSV files from [validation](../validation/galaxies/data/).
+For manual calibration and publication plots, see the
+[validation guide](../validation/README.md).
 
-See the [Milky Way tests and figures](test_galaxies/README.md) for each script's
-inputs, outputs, and commands to reproduce the publication figures.
+The parameter tests check that every constructor keyword is discoverable,
+the example expressions construct the expected classes and the manual
+matches the definitions. Regenerate it with `python -m scripts.generate_parameters`
+after editing a field. See the [architecture guide](../docs/architecture.md).

@@ -17,7 +17,6 @@ def add_microlensing_observables(
         source_count=1.5e8,
         survey_area_deg2=31.0,
         survey_duration_yr=1.0,
-        source_surface_density=None,
         distance_col="dist",
         mass_col="mass",
         lens_velocity_y_col="vT",
@@ -45,7 +44,6 @@ def add_microlensing_observables(
         source_count: Number of monitored source stars in the survey field.
         survey_area_deg2: Survey area in square degrees.
         survey_duration_yr: Survey duration in years.
-        source_surface_density: Deprecated alias for ``source_count``.
         distance_col: Lens distance column in kpc.
         mass_col: Lens mass column in solar masses.
         lens_velocity_y_col: Lens transverse velocity column along y in km/s.
@@ -61,11 +59,6 @@ def add_microlensing_observables(
 
     if survey_duration_yr < 0:
         raise ValueError("survey_duration_yr must be non-negative")
-    if source_surface_density is not None:
-        if source_count != 1.5e8:
-            raise ValueError("Use source_count instead of source_surface_density")
-        source_count = source_surface_density
-
     rng = np.random.default_rng(random_state)
     if source_velocity_y is None:
         source_velocity_y = rng.normal(loc=0.0, scale=source_velocity_dispersion, size=n_lenses)

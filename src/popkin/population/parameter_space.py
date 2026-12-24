@@ -2,23 +2,9 @@
 
 import numpy as np
 
-from ..config.controls_default import (
-    m_range as DEFAULT_MASS_RANGE,
-    m1_range as DEFAULT_M1_RANGE,
-    m2_range as DEFAULT_M2_RANGE,
-    n_grid_popsin as DEFAULT_N_GRID_POPSIN,
-    n_grid_popbin as DEFAULT_N_GRID_POPBIN,
-    parameter_space_sampling_method as DEFAULT_SAMPLING_METHOD,
-    parameter_space_random_seed as DEFAULT_RANDOM_SEED,
-    log10_P_min,
-    log10_P_max,
-    log10_P_index,
-    sep_min,
-    sep_max,
-)
-from ..utils import (
-    sample_1d_distribution,
-)
+from ..config import POPBINConfig, POPSINConfig, PopulationConfig
+from ..config.model_defaults import log10_P_index, log10_P_max, log10_P_min, sep_max, sep_min
+from .sampling import sample_1d_distribution
 
 
 def _resolve_population(population):
@@ -63,11 +49,11 @@ def _primary_mass_grid(population, mass_range, n_grid, *, jitter=False, rng=None
 
 def create_single_star_parameter_space(
         population=None,
-        mass_range: tuple[float, float] = DEFAULT_MASS_RANGE,
-        n_grid: int = DEFAULT_N_GRID_POPSIN,
+        mass_range: tuple[float, float] = POPSINConfig.m_range,
+        n_grid: int = POPSINConfig.n_grid,
         *,
-        sampling_method: str = DEFAULT_SAMPLING_METHOD,
-        random_seed: int | None = DEFAULT_RANDOM_SEED,
+        sampling_method: str = PopulationConfig.sampling_method,
+        random_seed: int | None = PopulationConfig.sampling_seed,
 ) -> np.ndarray:
     """Generate an IMF-weighted single-star mass grid.
 
@@ -217,13 +203,13 @@ def _sample_eccentricities(scheme, n_points, random_seed):
 
 def create_binary_star_parameter_space(
         population=None,
-        m1_range: tuple[float, float] = DEFAULT_M1_RANGE,
-        m2_range: tuple[float, float] = DEFAULT_M2_RANGE,
+        m1_range: tuple[float, float] = POPBINConfig.m1_range,
+        m2_range: tuple[float, float] = POPBINConfig.m2_range,
         orbit_param_range: tuple[float, float] | None = None,
-        n_grid: int = DEFAULT_N_GRID_POPBIN,
-        random_seed: int | None = DEFAULT_RANDOM_SEED,
+        n_grid: int = POPBINConfig.n_grid,
+        random_seed: int | None = PopulationConfig.sampling_seed,
         *,
-        sampling_method: str = DEFAULT_SAMPLING_METHOD,
+        sampling_method: str = PopulationConfig.sampling_method,
 ) -> np.ndarray:
     """Generate a binary-star grid with a conditional secondary-mass range.
 
@@ -348,15 +334,15 @@ def create_binary_star_parameter_space(
 
 def create_triple_star_parameter_space(
         population=None,
-        m1_range: tuple[float, float] = DEFAULT_M1_RANGE,
-        m2_range: tuple[float, float] = DEFAULT_M2_RANGE,
+        m1_range: tuple[float, float] = POPBINConfig.m1_range,
+        m2_range: tuple[float, float] = POPBINConfig.m2_range,
         m3_range: tuple[float, float] | None = None,
         *,
         inner_orbit_param_range: tuple[float, float] | None = None,
         outer_orbit_param_range: tuple[float, float] | None = None,
-        n_grid: int = DEFAULT_N_GRID_POPBIN,
-        random_seed: int | None = DEFAULT_RANDOM_SEED,
-        sampling_method: str = DEFAULT_SAMPLING_METHOD,
+        n_grid: int = POPBINConfig.n_grid,
+        random_seed: int | None = PopulationConfig.sampling_seed,
+        sampling_method: str = PopulationConfig.sampling_method,
 ):
     """Reserve the initial triple parameter-space generation interface.
 

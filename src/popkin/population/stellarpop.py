@@ -7,17 +7,7 @@ import numpy as np
 from scipy.integrate import quad
 from scipy.special import expit
 
-from ..config.controls_default import (
-    imf_scheme as DEFAULT_IMF_SCHEME,
-    binary_fraction as DEFAULT_BINARY_FRACTION,
-    m_range,
-    m1_range,
-    m2_range,
-    n_grid_popsin,
-    n_grid_popbin,
-    parameter_space_sampling_method as DEFAULT_SAMPLING_METHOD,
-    parameter_space_random_seed as DEFAULT_RANDOM_SEED,
-)
+from ..config import POPBINConfig, POPSINConfig, PopulationConfig
 from .binary import BinaryInitialConditions
 from .imf import InitialMassFunction
 from .triple import TripleInitialConditions
@@ -75,8 +65,8 @@ class StellarPopulationModel:
 
     def __init__(
             self,
-            imf: str | InitialMassFunction = DEFAULT_IMF_SCHEME,
-            binary_fraction: float | str | Callable = DEFAULT_BINARY_FRACTION,
+            imf: str | InitialMassFunction = PopulationConfig.imf_scheme,
+            binary_fraction: float | str | Callable = PopulationConfig.binary_fraction,
             *,
             triple_fraction: float | Callable = 0.0,
             binary_config: BinaryInitialConditions | None = None,
@@ -225,11 +215,11 @@ class StellarPopulationModel:
 
     def create_single_star_parameter_space(
             self,
-            mass_range: tuple[float, float] = m_range,
-            n_grid: int = n_grid_popsin,
+            mass_range: tuple[float, float] = POPSINConfig.m_range,
+            n_grid: int = POPSINConfig.n_grid,
             *,
-            sampling_method: str = DEFAULT_SAMPLING_METHOD,
-            random_seed: int | None = DEFAULT_RANDOM_SEED,
+            sampling_method: str = PopulationConfig.sampling_method,
+            random_seed: int | None = PopulationConfig.sampling_seed,
     ):
         """Generate a single-star grid with fixed or jittered sampling points."""
         from .parameter_space import create_single_star_parameter_space
@@ -244,13 +234,13 @@ class StellarPopulationModel:
 
     def create_binary_star_parameter_space(
             self,
-            m1_range: tuple[float, float] = m1_range,
-            m2_range: tuple[float, float] = m2_range,
+            m1_range: tuple[float, float] = POPBINConfig.m1_range,
+            m2_range: tuple[float, float] = POPBINConfig.m2_range,
             orbit_param_range: tuple[float, float] | None = None,
-            n_grid: int = n_grid_popbin,
-            random_seed: int | None = DEFAULT_RANDOM_SEED,
+            n_grid: int = POPBINConfig.n_grid,
+            random_seed: int | None = PopulationConfig.sampling_seed,
             *,
-            sampling_method: str = DEFAULT_SAMPLING_METHOD,
+            sampling_method: str = PopulationConfig.sampling_method,
     ):
         """Generate a binary grid with fixed or jittered sampling points."""
         from .parameter_space import create_binary_star_parameter_space
@@ -267,15 +257,15 @@ class StellarPopulationModel:
 
     def create_triple_star_parameter_space(
             self,
-            m1_range: tuple[float, float] = m1_range,
-            m2_range: tuple[float, float] = m2_range,
+            m1_range: tuple[float, float] = POPBINConfig.m1_range,
+            m2_range: tuple[float, float] = POPBINConfig.m2_range,
             m3_range: tuple[float, float] | None = None,
             *,
             inner_orbit_param_range: tuple[float, float] | None = None,
             outer_orbit_param_range: tuple[float, float] | None = None,
-            n_grid: int = n_grid_popbin,
-            random_seed: int | None = DEFAULT_RANDOM_SEED,
-            sampling_method: str = DEFAULT_SAMPLING_METHOD,
+            n_grid: int = POPBINConfig.n_grid,
+            random_seed: int | None = PopulationConfig.sampling_seed,
+            sampling_method: str = PopulationConfig.sampling_method,
     ):
         """Call the reserved triple builder, which raises NotImplementedError."""
         from .parameter_space import create_triple_star_parameter_space

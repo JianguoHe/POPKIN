@@ -15,7 +15,7 @@ from numbers import Real
 import numpy as np
 from scipy.special import ndtri, roots_legendre
 
-from popkin.config import controls_default
+from popkin.config import model_defaults
 
 from .agama_sampling import (
     _DiskPhaseSpaceSampler, _DiskPotential, _GuidingRadiusWeight, _agama_length_speed,
@@ -31,8 +31,8 @@ from .birth_radial import DiskBirthRadialProfile, WeightedBirthRadialCDF
 from .bulge_sampling import _get_bulge_table
 
 
-_LOW_ALPHA_EPOCHS = tuple(controls_default.milky_way_disk_qdf_parameters["low_alpha_disk"])
-_HIGH_ALPHA_EPOCHS = tuple(controls_default.milky_way_disk_qdf_parameters["high_alpha_disk"])
+_LOW_ALPHA_EPOCHS = tuple(model_defaults.milky_way_disk_qdf_parameters["low_alpha_disk"])
+_HIGH_ALPHA_EPOCHS = tuple(model_defaults.milky_way_disk_qdf_parameters["high_alpha_disk"])
 _HIGH_ALPHA_KEY_OFFSET = len(_LOW_ALPHA_EPOCHS)
 _QDF_EPOCHS = {
     "low_alpha_disk": _LOW_ALPHA_EPOCHS,
@@ -137,9 +137,10 @@ def _parameter_block(block):
     return result
 
 
-def _disk_parameters(overrides):
+def _disk_parameters(overrides, defaults=None):
     """Merge user qDF overrides with defaults, without coupling to the SFH."""
-    defaults = controls_default.milky_way_disk_qdf_parameters
+    if defaults is None:
+        defaults = model_defaults.milky_way_disk_qdf_parameters
     if overrides is None:
         overrides = {}
     if not isinstance(overrides, Mapping) or set(overrides) - set(_QDF_EPOCHS):
@@ -191,14 +192,14 @@ def _prepare_birth_sampler(galaxy, *, R_max, z_max, ro, vo,
     """Calibrate each disk qDF and prepare its conditional sampler and the bulge table."""
     if not all(np.isfinite(v) and v > 0 for v in (R_max, z_max, ro, vo)):
         raise ValueError("R_max, z_max, ro and vo must be finite and positive")
-    if not _DISK_R_MIN < R_max <= controls_default.milky_way_birth_radius_edges_kpc[-1]:
+    if not _DISK_R_MIN < R_max <= model_defaults.milky_way_birth_radius_edges_kpc[-1]:
         raise ValueError(f"Agama requires {_DISK_R_MIN} < R_max <= 25 kpc")
     if not isinstance(seed, (int, np.integer)) or isinstance(seed, bool) or not 0 < seed < 2**31 - 100_000:
         raise ValueError("seed must be a positive integer below 2**31 - 100000")
     bulge_grid = tuple(bulge_spatial_grid)
     if len(bulge_grid) != 2 or any(not isinstance(v, (int, np.integer)) or v < 8 for v in bulge_grid):
         raise ValueError("bulge_spatial_grid must contain two integers >= 8")
-    bulge_defaults = controls_default.milky_way_bulge_parameters
+    bulge_defaults = galaxy.config.bulge_parameters
     bulge_overrides = {} if bulge_parameters is None else bulge_parameters
     if not isinstance(bulge_overrides, Mapping):
         raise ValueError("bulge_parameters must be a parameter dictionary")
@@ -208,7 +209,7 @@ def _prepare_birth_sampler(galaxy, *, R_max, z_max, ro, vo,
             or not np.isfinite(value) or value <= 0 for value in bulge_pars.values()):
         raise ValueError("bulge_parameters require positive sigma and cutoff_radius")
 
-    specs = _disk_parameters(qdf_parameters)
+    specs = _disk_parameters(qdf_parameters, galaxy.config.disk_qdf_parameters)
     previous = galaxy._birth_sampler
     prepared_by_signature = {} if previous is None else {
         disk.cache_key: disk for disk in previous.disks.values()
@@ -227,8 +228,8 @@ def _prepare_birth_sampler(galaxy, *, R_max, z_max, ro, vo,
         history = tuple(sorted(_background_parameters(evolving_background_parameters).items()))
     backends = {}
     units = _agama_length_speed(agama, ro, vo)
-    radial_edges = controls_default.milky_way_birth_radius_edges_kpc
-    radial_defaults = controls_default.milky_way_birth_radial_fractions
+    radial_edges = model_defaults.milky_way_birth_radius_edges_kpc
+    radial_defaults = galaxy.config.birth_radial_fractions
 
     donor_fractions = radial_defaults[BULGE_DONOR_SEQUENCE][BULGE_DONOR_DISK_EPOCH]
     if galaxy.bulge.formed_mass > 0:
@@ -431,7 +432,7 @@ def _sample_births(galaxy, tau, Z, *, rng):
     if draw_metallicity:
         result["Z"] = np.nan
 
-    maximum_age = controls_default.MILKY_WAY_AGE
+    maximum_age = model_defaults.MILKY_WAY_AGE
     valid = (time >= 0.0) & (time <= maximum_age)
     if metal is not None:
         valid &= (metal >= galaxy.Z[0]) & (metal <= galaxy.Z[1])
@@ -511,7 +512,7 @@ class PopulationBirthWindow:
         tau = np.asarray(tau)
         rate = np.zeros_like(tau, dtype=float)
         for left, right, sfr in self.sfr_bins:
-            inside = (tau >= left) & ((tau < right) | ((tau == right) & (right == controls_default.MILKY_WAY_AGE)))
+            inside = (tau >= left) & ((tau < right) | ((tau == right) & (right == model_defaults.MILKY_WAY_AGE)))
             rate[inside] = sfr
         return rate
 
@@ -542,10 +543,10 @@ def _young_disk_mdf(galaxy, epoch_id):
 
     # The target annular profile supplies a mass estimate before Agama has
     # calibrated the qDF. Preparing the sampler refreshes the cached windows.
-    defaults = controls_default.milky_way_disk_qdf_parameters["low_alpha_disk"][_YOUNG_EPOCH]
+    defaults = galaxy.config.disk_qdf_parameters["low_alpha_disk"][_YOUNG_EPOCH]
     profile = DiskBirthRadialProfile(
-        controls_default.milky_way_birth_radius_edges_kpc,
-        controls_default.milky_way_birth_radial_fractions["low_alpha_disk"][_YOUNG_EPOCH],
+        model_defaults.milky_way_birth_radius_edges_kpc,
+        galaxy.config.birth_radial_fractions["low_alpha_disk"][_YOUNG_EPOCH],
         defaults["hr"], r_min=_DISK_R_MIN,
     )
     edges = np.linspace(*profile.support, 2049)
@@ -562,12 +563,12 @@ def _birth_transfer(galaxy):
     # sampler replaces this estimate with its qDF shape and tracer settings.
     from galpy.potential import MWPotential2014
 
-    edges = controls_default.milky_way_birth_radius_edges_kpc
-    pars = controls_default.milky_way_disk_qdf_parameters[BULGE_DONOR_SEQUENCE][BULGE_DONOR_DISK_EPOCH]
-    target = DiskBirthRadialProfile(edges, controls_default.milky_way_birth_radial_fractions[
+    edges = model_defaults.milky_way_birth_radius_edges_kpc
+    pars = galaxy.config.disk_qdf_parameters[BULGE_DONOR_SEQUENCE][BULGE_DONOR_DISK_EPOCH]
+    target = DiskBirthRadialProfile(edges, galaxy.config.birth_radial_fractions[
         BULGE_DONOR_SEQUENCE][BULGE_DONOR_DISK_EPOCH], pars["hr"], r_min=_DISK_R_MIN)
     bulge = _get_bulge_table(galaxy, MWPotential2014, (8., 220., 25., 10., (48, 48), 10,
-                                                    controls_default.milky_way_bulge_parameters))
+                                                    galaxy.config.bulge_parameters))
     return _BulgeTransfer(target, bulge, galaxy.bulge_transfer_fraction, edges)
 
 
@@ -582,7 +583,7 @@ def _population_birth_cohorts(galaxy):
         sequence = disk.sequence
         edges = disk.tau_edges
         for epoch_id, (lo, hi) in enumerate(_QDF_EPOCHS[sequence]):
-            hi = min(hi, controls_default.MILKY_WAY_AGE)
+            hi = min(hi, model_defaults.MILKY_WAY_AGE)
             if hi <= lo:
                 continue
             if code == 0 and (lo, hi) == _YOUNG_EPOCH:

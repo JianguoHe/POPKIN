@@ -6,9 +6,9 @@ import numpy as np
 from typing import Literal
 from galpy.orbit import Orbit
 from galpy.potential import evaluatePotentials
-from popkin.config.controls_default import milky_way_spiral_parameters
+from popkin.config.model_defaults import milky_way_spiral_parameters
 from popkin.galaxies.MW.potential import RO_KPC, TIME_UNIT_GYR, VO_KMS, galactic_orbit_potentials
-from popkin.utils import rotate_velocity_offset_to_galactocentric
+from .rotations import rotate_velocity_offset_to_galactocentric
 
 
 class OrbitIntegrator:

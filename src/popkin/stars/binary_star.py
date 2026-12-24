@@ -1,21 +1,19 @@
 import numpy as np
 from numba import float64, int64, types, from_dtype
-from popkin.utils import conditional_jitclass
-from popkin.constants import struct_dtype_binary, struct_dtype_single
+from popkin.runtime.jit import conditional_jitclass, jit_enabled
+from popkin.tracks import struct_dtype_binary, struct_dtype_single
 from popkin.constants import day_per_year, sep_to_period, period_to_sep
 from popkin.stars.single_star import SingleStar
 from popkin.stars.mt_stability import MT_stability_MS
 from popkin.stars.sn_binary import post_supernova_orbit
-from popkin.config.controls_default import (
-    ini_spin_scheme, max_evolution_steps, max_evolution_time_myr, jit_enabled,
+from popkin.config import RunConfig
+from popkin.stars._parameters import (
+    initial_spin_scheme,
     ce_alpha, ce_allow_hg_survival, max_ns_mass,
     mass_transfer_eddington_factor, mass_accretion_model,
     wind_bhl_factor, wind_velocity_scale, wind_angular_momentum_efficiency,
     wd_nova_retention_fraction, wd_supercritical_accretion_model, max_wd_mass_stable_mt_to_ns_bh,
 )
-from popkin.config.user_config import apply_user_config
-
-apply_user_config(globals(), "inlist")
 
 
 # Return the single-star class type (or class object) based on jitclass usage.
@@ -67,8 +65,8 @@ spec = [
 @conditional_jitclass(spec)
 class BinaryStar:
     def __init__(self, star1, star2, ecc=0, sep=0, period=0, index=0,
-                 max_evolution_time_myr=max_evolution_time_myr,
-                 max_evolution_steps=max_evolution_steps):
+                 max_evolution_time_myr=RunConfig.max_evolution_time,
+                 max_evolution_steps=RunConfig.max_evolution_steps):
         if not np.isfinite(max_evolution_time_myr) or max_evolution_time_myr <= 0:
             raise ValueError('max_evolution_time_myr must be finite and positive')
         if max_evolution_steps < 1:
@@ -246,6 +244,11 @@ class BinaryStar:
                                         0.005 * self.star2.mass / abs(self.star2.mdot_mt + self.star2.mdot_wind))
                     self.dt = min(2 * self.dt, self.star1.dt, self.star2.dt)
                 self.dt = min(self.dt, self.star1.dt, self.star2.dt)
+                # A GW-driven orbit can shrink much faster than either star
+                # changes mass. Limit the loss from radiation alone to 0.2%.
+                gw_loss = -self.jdot_gr
+                if gw_loss > 0.0:
+                    self.dt = min(self.dt, 0.002 * self.jorb / gw_loss)
             # Detached binary.
             # 分离双星
             else:
@@ -290,6 +293,15 @@ class BinaryStar:
             # and total stellar mass/spin-angular-momentum derivatives.
             # 再次刷新变量(总的轨道角动量/偏心率变化率、总的恒星质量/自旋角动量变化率)
             self.refresh()
+
+            # Check the net loss only after limiting tidal synchronization;
+            # the raw tidal torque can overestimate the loss in a long step.
+            # Recompute the torque whenever the proposed step is shortened.
+            if self.state == 'semidetached':
+                while -self.jdot * self.dt > 0.02 * self.jorb:
+                    self.dt *= 0.5
+                    self.tide_effect(adjustment=True)
+                    self.refresh()
 
             # Save the current binary properties.
             # 保存双星的当前属性
@@ -999,9 +1011,9 @@ class BinaryStar:
         # 氧氖白矮星吸积富He/CO物质
         elif stars[1 - i].type == 12 and stars[i].type in {7, 8, 9, 10, 11, 12}:
             stars[1 - i].mdot_mt = - stars[i].mdot_mt * 0.5
-            # If the ONe WD exceeds M_ECSN, it will undergo AIC.
+            # If the ONe WD exceeds ecsn_core_mass_threshold, it will undergo AIC.
             # This is not checked here explicitly, but is handled automatically through the single-star properties.
-            # 氧氖白矮星如果质量超过M_ECSN, 会经历AIC, 但不在这检查, 而是通过单星类的属性自动判定
+            # 氧氖白矮星如果质量超过ecsn_core_mass_threshold, 会经历AIC, 但不在这检查, 而是通过单星类的属性自动判定
 
         # The accretor is a neutron star or black hole.
         # 吸积星为中子星/黑洞
@@ -1666,16 +1678,16 @@ class BinaryStar:
     #                                          为双星设置合适的初始自旋及角动量
     # ------------------------------------------------------------------------------------------------------------------
     def _set_spin(self):
-        if ini_spin_scheme == 'fitting':
+        if initial_spin_scheme == 'fitting':
             pass
-        elif ini_spin_scheme == 'spin-orbit-resonance':
+        elif initial_spin_scheme == 'spin-orbit-resonance':
             self.star1.spin = self.omega
             self.star2.spin = self.omega
             self.star1.cal_jspin()
             self.star2.cal_jspin()
         else:
             raise ValueError(
-                "Unsupported ini_spin_scheme. Expected one of: 'fitting', 'spin-orbit-resonance'."
+                "Unsupported initial_spin_scheme. Expected one of: 'fitting', 'spin-orbit-resonance'."
             )
 
     # ------------------------------------------------------------------------------------------------------------------

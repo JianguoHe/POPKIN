@@ -1,26 +1,22 @@
 import numpy as np
 from numba import float64, int64, types, from_dtype
-from popkin.utils import conditional_jitclass
-from popkin.metallicity.zcnst import zcnsts_set
-from popkin.binding_energy import z002, z0001, z00001, lambda_XL2010
-from popkin.constants import ahe, aco, tiny
-from popkin.constants import period_to_sep, struct_dtype_single
-from popkin.constants import sec_per_year, Z_sun, R_sun, T_eff_sun
-from popkin.config.controls_default import (
-    max_evolution_time_myr, max_evolution_steps,
-    ini_spin_scheme, compact_star_max_timestep, radial_change_fraction,
+from popkin.runtime.jit import conditional_jitclass
+from popkin.stars.metallicity.zcnst import zcnsts_set
+from popkin.stars.binding_energy import z002, z0001, z00001, lambda_XL2010
+from popkin.constants import ahe, aco, tiny, period_to_sep, sec_per_year, Z_sun, R_sun, T_eff_sun
+from popkin.tracks import struct_dtype_single
+from popkin.config import RunConfig
+from popkin.stars._parameters import (
+    initial_spin_scheme, compact_star_max_timestep, radial_change_fraction,
     ccsn_remnant_prescription, ccsn_remnant_maltsev_fallback, ccsn_remnant_maltsev_fallback_model,
     ccsn_kick_prescription, ccsn_kick_maxwellian_sigma, ccsn_kick_bh_scaling,
     ccsn_kick_lognormal_mu, ccsn_kick_lognormal_sigma, ccsn_kick_lognormal_vmax, 
     ecsn_kick_maxwellian_sigma, aic_kick_maxwellian_sigma,
-    M_ECSN, M_ch, max_ns_mass, wd_use_modified_mestel_cooling,
+    ecsn_core_mass_threshold, chandrasekhar_mass, max_ns_mass, wd_use_modified_mestel_cooling,
     ce_lambda_prescription, ce_internal_energy_fraction,
     magnetic_braking_prescription, magnetic_braking_radius_exponent, 
-    wind_model, reimers_eta, reimers_tidal_enhancement, f_WR_hamann, f_LBV_belczynski,
+    wind_model, reimers_eta, reimers_tidal_enhancement, wr_hamann_wind_factor, lbv_belczynski_wind_factor,
 )
-from popkin.config.user_config import apply_user_config
-
-apply_user_config(globals(), "inlist")
 
 
 # Single star class
@@ -87,8 +83,8 @@ spec = [
 @conditional_jitclass(spec)
 class SingleStar:
     def __init__(self, type, Z, mass, index=0,
-                 max_evolution_time_myr=max_evolution_time_myr,
-                 max_evolution_steps=max_evolution_steps):
+                 max_evolution_time_myr=RunConfig.max_evolution_time,
+                 max_evolution_steps=RunConfig.max_evolution_steps):
         if not np.isfinite(max_evolution_time_myr) or max_evolution_time_myr <= 0:
             raise ValueError('max_evolution_time_myr must be finite and positive')
         if max_evolution_steps < 1:
@@ -426,12 +422,12 @@ class SingleStar:
 
         # Set initial spin based on main-sequence fitting data (spin-orbit coupling model only applies to binaries)
         # 根据主序星拟合数据设置主序初始自旋(自旋-轨道耦合模型只对双星起作用)
-        if ini_spin_scheme in {'fitting', 'spin-orbit-resonance'}:
+        if initial_spin_scheme in {'fitting', 'spin-orbit-resonance'}:
             vrot = 330 * self.mass0 ** 3.3 / (15 + self.mass0 ** 3.45)
             self.spin = 45.35 * vrot / self.R
         else:
             raise ValueError(
-                "Unsupported ini_spin_scheme. Expected one of: 'fitting', 'spin-orbit-resonance'."
+                "Unsupported initial_spin_scheme. Expected one of: 'fitting', 'spin-orbit-resonance'."
             )
 
         # Calculate spin angular momentum
@@ -705,7 +701,7 @@ class SingleStar:
 
     # Calculate the base WR mass-loss scaling from Hamann et al. (1995, 1998).
     def cal_mdot_WR_hamann1995(self):
-        return f_WR_hamann * 1e-13 * self.L ** 1.5
+        return wr_hamann_wind_factor * 1e-13 * self.L ** 1.5
 
     # Calculate the Hurley et al. (2000) WR-like wind.
     # This applies the Hamann-based scaling to helium stars and further suppresses it
@@ -963,7 +959,7 @@ class SingleStar:
     # Calculate LBV-like mass loss rate for stars beyond the Humphreys-Davidson limit (Humphreys & Davidson 1994)
     # Belczynski et al. 2010, eq 8
     def cal_mdot_LBV_Belczynski(self):
-        return f_LBV_belczynski * 1e-4
+        return lbv_belczynski_wind_factor * 1e-4
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                     Determine the timestep for stellar evolution
@@ -1661,7 +1657,7 @@ class SingleStar:
         # Get an idea of when Mc,C = Mc,C,max on the AGB
         tau = self.tscls[2] + self.tscls[3]
         mc2 = self.mcgbtf(tau, self.GB[8], self.GB, self.tscls[7], self.tscls[8], self.tscls[9])
-        mcmax = max(max(M_ch, 0.773 * mcbagb - 0.35), 1.05 * mc2)
+        mcmax = max(max(chandrasekhar_mass, 0.773 * mcbagb - 0.35), 1.05 * mc2)
         if mcmax <= mc1:
             if mcmax <= self.GB[7]:
                 self.tscls[14] = self.tscls[7] - (1 / ((self.GB[5] - 1) * self.GB[8] * self.GB[4])) * (
@@ -1777,7 +1773,7 @@ class SingleStar:
         mcmax = min(self.mass, 1.45 * self.mass - 0.31)
         if mcmax <= 0:
             mcmax = self.mass
-        mcmax = min(mcmax, max(M_ch, 0.773 * self.mass0 - 0.35))
+        mcmax = min(mcmax, max(chandrasekhar_mass, 0.773 * self.mass0 - 0.35))
         if mcmax <= self.GB[7]:
             self.tscls[14] = self.tscls[4] - (1 / ((self.GB[5] - 1) * self.GB[8] * self.GB[4])) * (
                         mcmax ** (1 - self.GB[5]))
@@ -2126,12 +2122,12 @@ class SingleStar:
             # For degenerate CO cores, the critical core mass for SN is Mch
             # 对于简并碳氧核, 超新星爆发的核质量极限是Mch
             if mcbagb < 1.83:
-                mc_max_SN = M_ch
+                mc_max_SN = chandrasekhar_mass
             # For semi-degenerate CO cores, off-center ignition occurs at M_CO = 1.08 M_sun, forming a degenerate ONeMg core,
             # and the critical mass for ECSN is 1.38 M_sun
             # 对于半简并碳氧核, 在 M_CO = 1.08M_sun 时会发生非中心点燃生成简并ONeMg核, 而ONe核发生ECSN爆发的质量极限是1.38M_sun
             elif mcbagb < 2.25:
-                mc_max_SN = M_ECSN
+                mc_max_SN = ecsn_core_mass_threshold
             # For non-degenerate CO cores, burning can proceed all the way to Fe core formation,
             # with the SN mass limit determined by mcbagb
             # 对于非简并碳氧核, 可以一直燃烧到Fe核形成, SN爆炸的质量极限根据mcbagb确定
@@ -2246,8 +2242,8 @@ class SingleStar:
                     self.StellarCal()
                     self.StellarProp_Massless_remnant()
                 # Semi-degenerate CO core (off-center) ignites to form a degenerate ONe core.
-                # When the core mass reaches M_ECSN, it undergoes an ECSN explosion, leaving a neutron star.
-                # 半简并的碳氧核(非中心)点燃形成简并的氧氖核, 核质量达到 M_ECSN 后经电子俘获型超新星爆发, 留下中子星
+                # When the core mass reaches ecsn_core_mass_threshold, it undergoes an ECSN explosion, leaving a neutron star.
+                # 半简并的碳氧核(非中心)点燃形成简并的氧氖核, 核质量达到 ecsn_core_mass_threshold 后经电子俘获型超新星爆发, 留下中子星
                 elif mcbagb < 2.25:
                     self.type = 13
                     self.mass_pre_sn = self.mass
@@ -2309,11 +2305,11 @@ class SingleStar:
 
             # Case 2: the envelope remains, but the CO core has reached the SN threshold.
             # If the initial mass is below 1.83 Msun, the core is a degenerate CO core and the maximum core mass is Mch.
-            # For 1.83-2.25 Msun, the core is a degenerate ONe core with maximum mass M_ECSN;
+            # For 1.83-2.25 Msun, the core is a degenerate ONe core with maximum mass ecsn_core_mass_threshold;
             # for initial masses above 2.25 Msun, the maximum core mass is set by the initial mass.
             # 第二种情况, 包层还在, 但CO核的质量已经达到超新星爆炸临界值, 如果初始质量小于1.83M_sun, 则为简并CO核, 最大核质量上限为Mch;
-            # 如果初始质量范围是1.83-2.25M_sun, 则为简并ONe核, 最大核质量上限为M_ECSN;如果初始质量>2.25M_sun, 最大核质量根据初始质量决定
-            mcmax_2 = M_ch if self.mass0 < 1.83 else M_ECSN if self.mass0 < 2.25 else 0.773 * self.mass0 - 0.35
+            # 如果初始质量范围是1.83-2.25M_sun, 则为简并ONe核, 最大核质量上限为ecsn_core_mass_threshold;如果初始质量>2.25M_sun, 最大核质量根据初始质量决定
+            mcmax_2 = chandrasekhar_mass if self.mass0 < 1.83 else ecsn_core_mass_threshold if self.mass0 < 2.25 else 0.773 * self.mass0 - 0.35
             mcmax = min(mcmax_1, mcmax_2)
 
             # Degenerate CO core: become a CO WD or trigger a Type Ia SN depending on core mass.
@@ -2365,12 +2361,12 @@ class SingleStar:
                             self.mass = self.M_core
                             self.StellarCal()
                             self.StellarProp_WD(initialize=True)
-                        elif self.M_core < M_ECSN:
+                        elif self.M_core < ecsn_core_mass_threshold:
                             self.type = 12
                             self.mass = self.M_core
                             self.StellarCal()
                             self.StellarProp_WD(initialize=True)
-                        elif self.M_core < M_ch:
+                        elif self.M_core < chandrasekhar_mass:
                             self.type = 13
                             self.mass_pre_sn = self.mass
                             self.mass = 1.3
@@ -2396,7 +2392,7 @@ class SingleStar:
             self.mass0 = self.mass
 
         if self.type == 12:
-            if self.mass >= M_ECSN and not initialize:
+            if self.mass >= ecsn_core_mass_threshold and not initialize:
                 self.mass_pre_sn = self.mass
                 self.type = 13
                 self.age = 0.0
@@ -2406,7 +2402,7 @@ class SingleStar:
                 self.StellarProp_NS(initialize=True)
                 return
         else:
-            if self.mass >= M_ch and not initialize:
+            if self.mass >= chandrasekhar_mass and not initialize:
                 self.mass_pre_sn = self.mass
                 self.type = 15
                 self.event = 'Ia'
@@ -3363,8 +3359,8 @@ class SingleStar:
     @staticmethod
     def white_dwarf_radius(mass):
         """Return the white-dwarf radius in R_sun for a mass in M_sun."""
-        if mass <= M_ch:
-            radius = max(1e6 / R_sun, 0.0115 * np.sqrt((M_ch / mass) ** (2 / 3) - (mass / M_ch) ** (2 / 3)))
+        if mass <= chandrasekhar_mass:
+            radius = max(1e6 / R_sun, 0.0115 * np.sqrt((chandrasekhar_mass / mass) ** (2 / 3) - (mass / chandrasekhar_mass) ** (2 / 3)))
         else:
             radius = 1e6 / R_sun
         radius = min(0.1, radius)

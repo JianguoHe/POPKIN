@@ -1,7 +1,10 @@
-"""Runtime configuration helpers."""
+"""Public POPKIN run, evolution and Milky Way configuration classes."""
 
-from .paths import paths
+from .controls_default import (
+    BSEConfig, EvolutionConfig, MilkyWayConfig, POPBINConfig, POPSINConfig, PopulationConfig, RunConfig, SSEConfig,
+)
 
 __all__ = [
-    "paths",
+    "EvolutionConfig", "MilkyWayConfig", "RunConfig", "PopulationConfig",
+    "SSEConfig", "BSEConfig", "POPSINConfig", "POPBINConfig",
 ]

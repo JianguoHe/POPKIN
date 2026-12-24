@@ -2,9 +2,12 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 
 from popkin.kinematics.orbit import OrbitIntegrator
-from popkin.utils import rotate_velocity_offset_to_galactocentric
+from popkin.kinematics.rotations import rotate_velocity_offset_to_galactocentric
+
+pytestmark = pytest.mark.integration
 
 
 class BirthVelocityTests(unittest.TestCase):
