@@ -14,6 +14,17 @@ def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(name)
 
 
+class _RunFileHandler(RotatingFileHandler):
+    """Keep each divider with the opening record, including during log rotation."""
+
+    def format(self, record):
+        line = super().format(record)
+        if getattr(record, "run_start", False) and self.stream.tell():
+            rule = "=" * 100
+            return f"{rule}\n\n\n{rule}\n{line}"
+        return line
+
+
 @contextmanager
 def run_logging(logs_dir: Path):
     """Attach and close only this run's handlers, including on failure."""
@@ -22,8 +33,8 @@ def run_logging(logs_dir: Path):
     old_level, old_propagate = logger.level, logger.propagate
     formatter = logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
                                   datefmt="%Y-%m-%d %H:%M:%S")
-    file = RotatingFileHandler(logs_dir / "popkin.log", maxBytes=20 * 1024**2,
-                               backupCount=5, encoding="utf-8")
+    file = _RunFileHandler(logs_dir / "popkin.log", maxBytes=20 * 1024**2,
+                           backupCount=5, encoding="utf-8")
     console = logging.StreamHandler(sys.stdout)
     console.addFilter(lambda record: bool(getattr(record, "console", False)))
     logger.setLevel(logging.INFO)

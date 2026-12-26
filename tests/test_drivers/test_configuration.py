@@ -91,6 +91,24 @@ def test_run_resolves_paths_and_restores_logging(tmp_path):
     assert original.data_dir is None
 
 
+def test_run_divider_only_between_runs_in_file(tmp_path, capsys):
+    config = SSEConfig(max_evolution_time=1.)
+    log = tmp_path / "logs/popkin.log"
+    rule = "=" * 100
+    run(config, workspace=tmp_path)
+    first = log.read_text()
+    assert rule not in first
+
+    run(config, workspace=tmp_path)
+    text = log.read_text()
+    assert text.startswith(first)
+    lines = text[len(first):].splitlines()
+    assert lines[:4] == [rule, "", "", rule]
+    assert "Starting sse" in lines[4]
+    assert text.count(rule) == 2
+    assert rule not in capsys.readouterr().out
+
+
 def test_stellar_tables_are_loaded():
     from popkin.stars.binding_energy import z002, z0001, z00001
 

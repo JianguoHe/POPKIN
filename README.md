@@ -471,6 +471,11 @@ A workspace contains a single `run.py` plus the `data/` and `logs/`
 directories created during execution. The default output directory is
 `data/<program>/`. Set `data_dir` to choose another location.
 
+Check [the run report](docs/configuration.md#run-records) in `logs/run_summary.json`
+if a catalogue is missing. The status distinguishes an empty selection from
+incomplete tracks. Each run saves the effective inputs and software versions in
+`logs/run_config.json`. Individual failures appear in `logs/failed_systems.csv`.
+
 Select fields with `output_columns`. Population runs also accept
 `output_format` with choices `"parquet"` (default), `"csv"`, `"hdf5"` and
 `"npy"`. The output manager writes intermediate batches and merges them

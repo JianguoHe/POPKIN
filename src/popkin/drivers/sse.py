@@ -3,15 +3,16 @@
 import pandas as pd
 
 from popkin.config import SSEConfig
-from popkin.runtime.logger import get_logger, timer
+from popkin.runtime.logger import get_logger
 from popkin.stars.single_star import SingleStar
 from popkin.tracks import process_single_star_data
+
+from ._track import evolve_one
 
 logger = get_logger(__name__)
 
 
-@timer("Single Star Evolution")
-def sse(config: SSEConfig) -> None:
+def sse(config: SSEConfig, report) -> None:
     """Run single-star evolution and save the result to CSV."""
     limits = dict(max_evolution_time_myr=config.max_evolution_time,
                   max_evolution_steps=config.max_evolution_steps)
@@ -23,16 +24,16 @@ def sse(config: SSEConfig) -> None:
 
     star = SingleStar(type=config.star_type, mass=config.mass, Z=config.metallicity, index=config.index, **limits)
 
-    logger.info("Running evolution...", extra={"console": True})
-    star.evolve()
-    logger.info(f"Evolution completed: steps={len(star.data)}", extra={"console": True})
+    with report.measure("processing"):
+        evolve_one(star, config, report)
 
-    star_data = process_single_star_data(star)
-    df_star = pd.DataFrame(star_data)
+    with report.measure("output"):
+        star_data = process_single_star_data(star)
+        df_star = pd.DataFrame(star_data)
 
-    output_path = config.data_dir / "star.csv"
-    df_star[config.output_columns].to_csv(output_path, header=True, index=False, float_format=f'%.{config.output_precision}g')
-    logger.info(f"Data saved: {output_path}", extra={"console": True})
+        df_star[config.output_columns].to_csv(config.data_dir / "star.csv", index=False,
+                                               float_format=f"%.{config.output_precision}g")
+        report.output("star.csv", len(df_star))
 
     _log_evolution_summary(df_star, config)
 

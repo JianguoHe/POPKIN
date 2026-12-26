@@ -209,7 +209,7 @@ class OutputManager:
             extra={"console": False},
         )
 
-    def _check_writer_failures(self):
+    def check_writer_failures(self):
         for (filename, writer_id), process in self.writer_processes.items():
             if process.exitcode not in (None, 0):
                 raise RuntimeError(
@@ -222,7 +222,7 @@ class OutputManager:
         last_warning_time = start_time
 
         while True:
-            self._check_writer_failures()
+            self.check_writer_failures()
             try:
                 q.put(None, timeout=0.5)
                 return
@@ -252,6 +252,7 @@ class OutputManager:
                     extra={"console": True},
                 )
                 self._put_stop_signal(filename, writer_id, q)
+                q.close()
 
         for (filename, writer_id), process in self.writer_processes.items():
             process.join(timeout=60)
@@ -268,12 +269,13 @@ class OutputManager:
                     f"{filename}, writer={writer_id:02d}, exitcode={process.exitcode}"
                 )
 
+            self.queues[filename][writer_id].join_thread()
             logger.info(
                 f"[OutputManager] Stopped: {filename}, writer={writer_id:02d}, exitcode={process.exitcode}",
                 extra={"console": True},
             )
 
-    def merge_all(self, keep_batches=False):
+    def merge_all(self, keep_batches=False, *, on_output=None):
         for filename in self.queues.keys():
             batches = sorted(self._batch_dir(filename).glob("writer*_batch_*.npy"))
 
@@ -281,17 +283,19 @@ class OutputManager:
                 continue
 
             if self.output_format == "parquet":
-                self._merge_parquet(filename, batches, keep_batches)
+                rows = self._merge_parquet(filename, batches, keep_batches)
             elif self.output_format == "csv":
-                self._merge_csv(filename, batches, keep_batches)
+                rows = self._merge_csv(filename, batches, keep_batches)
             elif self.output_format == "hdf5":
-                self._merge_hdf5(filename, batches, keep_batches)
+                rows = self._merge_hdf5(filename, batches, keep_batches)
             elif self.output_format == "npy":
-                self._merge_npy(filename, batches, keep_batches)
+                rows = self._merge_npy(filename, batches, keep_batches)
             else:
                 raise ValueError(
                     f"Unsupported output_format: '{self.output_format}'. Expected one of: 'parquet', 'csv', 'hdf5', 'npy'."
                 )
+            if on_output is not None:
+                on_output(filename, rows)
 
     def _merge_parquet(self, filename, batches, keep_batches):
         final_dir = self.data_dir / f"{filename}.parquet"
@@ -329,6 +333,7 @@ class OutputManager:
             f"write={t_write - t0:.2f}s",
             extra={"console": True},
         )
+        return rows_total
 
     def _merge_csv(self, filename, batches, keep_batches):
         final_file = self.data_dir / f"{filename}.csv"
@@ -377,11 +382,13 @@ class OutputManager:
             f"convert={t_convert - t0:.2f}s, concat={t_concat - t_convert:.2f}s",
             extra={"console": True},
         )
+        return rows_total
 
     def _merge_hdf5(self, filename, batches, keep_batches):
         final_file = self.data_dir / f"{filename}.h5"
         if final_file.exists():
             final_file.unlink()
+        rows_total = 0
         first = True
 
         logger.info(f"[{filename}] Merging {len(batches)} batches into hdf5", extra={"console": True})
@@ -396,12 +403,14 @@ class OutputManager:
                 format="table",
                 append=not first,
             )
+            rows_total += len(arr)
             first = False
 
         if not keep_batches:
             self._cleanup_batch_dir(filename)
 
         logger.info(f"[{filename}] Completed -> {final_file}", extra={"console": True})
+        return rows_total
 
     def _merge_npy(self, filename, batches, keep_batches):
         final_file = self.data_dir / f"{filename}.npy"
@@ -417,6 +426,7 @@ class OutputManager:
             self._cleanup_batch_dir(filename)
 
         logger.info(f"[{filename}] Completed -> {final_file}", extra={"console": True})
+        return sum(map(len, arrays))
 
     def put(self, filename, data):
         self.queues[filename][0].put(data)

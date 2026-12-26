@@ -8,8 +8,10 @@ models and arrange the output. A model can also be used directly from Python.
 ```text
 run.py
     └── popkin.run(config, workspace=...)
-        ├── config/stellar.py         bind physics and JIT before loading a kernel
         ├── runtime/logger.py         attach run-specific log handlers
+        ├── runtime/report.py         run status, software, inputs and counts
+        ├── drivers/_preflight.py     check requests and prepare population draws
+        ├── config/stellar.py         bind physics and JIT before loading a kernel
         └── drivers/
             ├── sse.py, bse.py        individual tracks
             └── popsin.py, popbin.py
@@ -42,14 +44,16 @@ See [Configuring a run](configuration.md) for the public API and a parameter sca
 
 ## Population synthesis
 
-1. The single or binary driver builds a weighted initial grid with
+1. Preflight checks columns, target expressions, required packages and the
+   metallicity plan. It builds a weighted initial grid with
    `StellarPopulationModel`. The last column contains the initial probability
-   weight. The driver supplies its evolution function and JIT warm-up routine.
-2. `drivers/_population.py` builds the metallicity plan. The parent process
-   prepares the environmental draws once with a separate random stream.
+   weight. The parent process prepares environmental draws once with a
+   separate random stream.
+2. `drivers/_population.py` reuses these arrays across metallicities. The
+   selected driver supplies its evolution function and JIT warm-up routine.
 3. `PopulationBatch` holds the run settings, grid, birth arrays, metallicity,
    targets and queues. The worker initializer receives the task once. Each
-   pool job passes only a grid index. Writers and workers use the same local
+   pool job passes a range of grid indices. Writers and workers use the same local
    `fork` context, leaving the host application's start method alone.
 4. Each worker resolves a `TrackBirth`, evolves the system, checks its endpoint
    and evaluates target conditions. POPSIN accounts for destroyed stars and
@@ -58,7 +62,10 @@ See [Configuring a run](configuration.md) for the public API and a parameter sca
 5. Matched tracks receive their metadata and optional orbit history.
    Simplified catalogues keep the initial state, type transitions, event
    rows and each target's own matches. Full catalogues keep complete tracks.
-6. Workers finish flushing their queues before writers stop. The output
+6. Each task returns a small `TrackResult` to the parent. The parent counts
+   outcomes, looks up initial conditions for failures and writes the failure
+   CSV. The stellar integration loop has no logging or coordination work.
+7. Workers finish flushing their queues before writers stop. The output
    manager merges batches only after a successful pool and writer shutdown.
    File row order can vary across parallel runs. Group by system index
    while preserving the order of rows within each track for comparisons.

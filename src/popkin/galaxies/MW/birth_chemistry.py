@@ -4,7 +4,7 @@ The disk MDFs use Imig et al. (2025) fits, with linear density amplitudes
 and cylindrical volume weights, normalized independently in each age and
 alpha window. The Gaussian-copula correlations use sequence-specific birth
 slopes calibrated on orbit replays with Ratcliffe et al. (2025, Fig. 5) as a
-prior. The 0–1 Gyr low-alpha window uses a Gaussian at fixed birth radius,
+prior. The 0-1 Gyr low-alpha window uses a Gaussian at fixed birth radius,
 and the central tracer inherits abundances from the oldest high-alpha
 parent. See validation/galaxies/Disk_Imig_Chemical_Calibration.py.
 """

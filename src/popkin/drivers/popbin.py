@@ -7,13 +7,12 @@ import numpy as np
 from popkin.config import POPBINConfig
 from popkin.drivers._population import PopulationBatch, run_population
 from popkin.io.records import merge_structured_data
-from popkin.population import BinaryInitialConditions, StellarPopulationModel
 from popkin.population.selection import search_popbin_source
-from popkin.runtime.logger import get_logger, timer
 from popkin.stars import BinaryStar, SingleStar
-from popkin.tracks import evolution_reached_endpoint, process_binary_star_data, process_single_star_data
+from popkin.tracks import process_binary_star_data, process_single_star_data
 
-logger = get_logger(__name__)
+from ._environment import OrbitIntegrationError
+from ._track import TrackResult
 
 
 def create_binary(star1, star2, orbit_param, ecc, index, *, orbit_scheme,
@@ -39,7 +38,7 @@ def create_prefixed_star_data(star_name, star_data, cols_star):
     return out
 
 
-def popbin_main(batch: PopulationBatch, index: int) -> None:
+def popbin_main(batch: PopulationBatch, index: int) -> TrackResult:
     """Evolve and select one binary, including both component tracks."""
     config = batch.config
     m1, m2, orbit_param, ecc, weight = batch.parameters[index]
@@ -51,14 +50,10 @@ def popbin_main(batch: PopulationBatch, index: int) -> None:
         orbit_scheme=config.binary_orbit_scheme, end_time_myr=birth.end_time_myr,
         max_steps=config.max_evolution_steps,
     )
-    try:
-        binary.evolve()
-    except Exception:
-        logger.exception("Evolution failed for binary %s, m1=%.2f, m2=%.2f, orbit=%.2f, ecc=%.3f",
-                         index, m1, m2, orbit_param, ecc, extra={"console": True})
-        return
-    if not evolution_reached_endpoint(binary):
-        return
+    outcome = TrackResult(index)
+    outcome.evolve(binary)
+    if outcome.failure:
+        return outcome
 
     star1_data = process_single_star_data(star1)
     star2_data = process_single_star_data(star2)
@@ -66,8 +61,7 @@ def popbin_main(batch: PopulationBatch, index: int) -> None:
     try:
         dt, rate, num = birth.step_counts(data["time"], weight)
     except ValueError as exc:
-        logger.error("Cannot count Galactic births for binary %s: %s", index, exc)
-        return
+        return outcome.fail(binary, "birth_counts", exc)
 
     matches = []
     for filename, target in batch.targets:
@@ -77,7 +71,8 @@ def popbin_main(batch: PopulationBatch, index: int) -> None:
         if np.any(condition):
             matches.append((filename, condition))
     if not matches:
-        return
+        return outcome
+    outcome.matches = tuple(name for name, _ in matches)
 
     columns = list(config.output_columns["binary"])
     parts = [data, birth.metadata(columns, index, weight, dt)]
@@ -86,9 +81,10 @@ def popbin_main(batch: PopulationBatch, index: int) -> None:
             parts.append(create_prefixed_star_data(name, star_data, selected))
             columns.extend(f"{name}_{col}" for col in selected)
 
-    result = birth.assemble(config, parts, columns, rate, num, index, "binary")
-    if result is None:
-        return
+    try:
+        result = birth.assemble(config, parts, columns, rate, num, index, "binary", outcome)
+    except OrbitIntegrationError as exc:
+        return outcome.fail(binary, "orbit", exc)
     if birth.window is not None and config.enable_gw_snr:
         from popkin.observables import calc_gw_snr
 
@@ -97,6 +93,7 @@ def popbin_main(batch: PopulationBatch, index: int) -> None:
         result = merge_structured_data([result, snr])
         columns.extend(snr.dtype.names)
     batch.publish(result, columns, matches, ("type1", "type2"))
+    return outcome
 
 
 def _warm_up(orbit_scheme):
@@ -105,28 +102,9 @@ def _warm_up(orbit_scheme):
                   end_time_myr=star.max_evolution_time_myr, max_steps=star.max_evolution_steps).evolve()
 
 
-@timer("Binary Population Synthesis")
-def popbin(config: POPBINConfig) -> None:
+def popbin(config: POPBINConfig, report, plan) -> None:
     """Run binary population synthesis in the configured environment."""
-    binary_config = BinaryInitialConditions(
-        mass_ratio_scheme=config.binary_mass_ratio_scheme,
-        orbit_scheme=config.binary_orbit_scheme,
-        ecc_scheme=config.binary_ecc_scheme,
-    )
-    population = StellarPopulationModel(
-        imf=config.imf_scheme, binary_fraction=config.binary_fraction, binary_config=binary_config,
-    )
-    if binary_config.orbit_scheme == "sana2012":
-        orbit_range = tuple(10 ** value for value in config.log10_period_range)
-    else:
-        orbit_range = config.sep_range
-    parameters = population.create_binary_star_parameter_space(
-        m1_range=config.m1_range, m2_range=config.m2_range,
-        orbit_param_range=orbit_range, n_grid=config.n_grid,
-        sampling_method=config.sampling_method,
-        random_seed=config.sampling_seed,
-    )
     run_population(
-        config, population, parameters, config.targets, popbin_main,
-        partial(_warm_up, binary_config.orbit_scheme), chunksize=50,
+        config, report, plan, popbin_main,
+        partial(_warm_up, config.binary_orbit_scheme), chunksize=50,
     )

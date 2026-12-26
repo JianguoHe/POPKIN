@@ -1,6 +1,51 @@
 """Source selection on labelled stellar and binary evolution tracks."""
 
+import ast
+import builtins
+from functools import lru_cache
+
 import numpy as np
+
+from popkin.tracks import type_mapping
+
+
+@lru_cache(maxsize=128)
+def _filter_code(condition):
+    return compile(condition.strip(), "<target>", "eval")
+
+
+def check_condition(label, condition, sample):
+    """Check columns and common vector filters without calling user functions."""
+
+    if condition is None or (isinstance(condition, str) and not condition):
+        return
+    if not isinstance(condition, str):
+        raise ValueError(f"{label} must be a filter expression string")
+    try:
+        tree = ast.parse(condition.strip(), mode="eval")
+        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        unknown = names.difference(sample.dtype.names, vars(builtins))
+        if "type" in names and "type" not in sample.dtype.names:
+            unknown.add("type")
+        if unknown:
+            raise ValueError(f"unknown track columns {sorted(unknown)}")
+        # Do not invoke user functions or evaluate attributes during preflight.
+        if not any(isinstance(n, (ast.Call, ast.Attribute, ast.Subscript, ast.Lambda, ast.comprehension))
+                   for n in ast.walk(tree)):
+            with np.errstate(all="ignore"):
+                search_star(sample, condition)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Compare) or len(node.ops) != 1:
+                continue
+            field, value = node.left, node.comparators[0]
+            if not isinstance(field, ast.Name) or not isinstance(value, ast.Constant):
+                continue
+            if field.id in ("type", "type1", "type2") and value.value not in type_mapping:
+                raise ValueError(f"unknown stellar type {value.value!r}")
+            if field.id == "state" and value.value not in ("detached", "semidetached", "contact", "disrupted"):
+                raise ValueError(f"unknown binary state {value.value!r}")
+    except (SyntaxError, TypeError, ValueError, AttributeError, ArithmeticError) as exc:
+        raise ValueError(f"{label} invalid filter {condition!r}: {exc}") from exc
 
 
 def search_star(
@@ -44,8 +89,10 @@ def search_star(
     # Execute numerical filter
     if condition:
         namespace = {name: data[name] for name in data.dtype.names}
-        mask = eval(condition, namespace)
+        mask = eval(_filter_code(condition), namespace)
         # Validate that condition returns boolean values
+        if not isinstance(mask, np.ndarray) or mask.shape != (len(data),):
+            raise ValueError("condition must return one boolean per track row")
         if mask.dtype != bool:
             raise ValueError(
                 f"condition must return boolean values, but got {mask.dtype}\n"

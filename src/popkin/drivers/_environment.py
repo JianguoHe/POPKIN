@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -17,6 +18,10 @@ if TYPE_CHECKING:
     from ._galactic_births import GalacticBirths
 
 logger = get_logger(__name__)
+
+
+class OrbitIntegrationError(RuntimeError):
+    """A matched track could not be integrated in the Galactic potential."""
 
 
 @dataclass(frozen=True)
@@ -57,7 +62,7 @@ class TrackBirth:
             extra["metallicity_pdf"] = self.metallicity_pdf
         return extra
 
-    def assemble(self, config, parts, columns, rate, num, index, obj_type):
+    def assemble(self, config, parts, columns, rate, num, index, obj_type, outcome):
         """Join the requested fields and integrate only tracks that matched a target."""
         if self.window is None:
             return merge_structured_data(parts)
@@ -71,16 +76,17 @@ class TrackBirth:
 
         from popkin.kinematics import OrbitIntegrator
 
-        orbit = OrbitIntegrator(
-            data=data, obj_type=obj_type, info_orbit=config.milky_way.orbit_columns, base_seed=index,
-            birth_lookback_gyr=self.window.tau_max, **_orbit_options(config),
-        )
+        start = perf_counter()
         try:
+            orbit = OrbitIntegrator(
+                data=data, obj_type=obj_type, info_orbit=config.milky_way.orbit_columns, base_seed=index,
+                birth_lookback_gyr=self.window.tau_max, **_orbit_options(config),
+            )
             orbit.integrate(single_birth=True)
-        except Exception:
-            logger.exception("Orbit integration failed for %s system %s", obj_type, index,
-                             extra={"console": True})
-            return None
+        except Exception as exc:
+            raise OrbitIntegrationError(f"{type(exc).__name__}: {exc}") from exc
+        finally:
+            outcome.orbit_seconds = perf_counter() - start
         columns.extend(orbit.cols_orbit)
         return merge_structured_data([orbit.data, orbit.orbit_data])
 

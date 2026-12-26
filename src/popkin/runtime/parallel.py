@@ -1,5 +1,6 @@
 """Indexed multiprocessing with console and file progress reporting."""
 
+from multiprocessing import TimeoutError
 import time
 
 import tqdm
@@ -12,25 +13,47 @@ logger = get_logger(__name__)
 _worker = None
 
 
+class _Progress(tqdm.tqdm):
+    # Avoid leaving a monitor thread alive when the next batch forks.
+    monitor_interval = 0
+
+
 def _init_worker(task):
     global _worker
     _worker = task
 
 
-def _run_index(index):
-    return _worker(index)
+def _run_chunk(indices):
+    return [_worker(index) for index in indices]
 
 
-def run_indexed(context, parallel, task, total, *, label, chunksize):
+def _results(pool, total, chunksize, check_writers):
+    # Poll between chunks even if all workers are blocked by a full output queue.
+    chunks = (range(i, min(i + chunksize, total)) for i in range(0, total, chunksize))
+    pending = pool.imap_unordered(_run_chunk, chunks)
+    while True:
+        try:
+            results = pending.next(timeout=1.)
+        except TimeoutError:
+            check_writers()
+            continue
+        except StopIteration:
+            return
+        check_writers()
+        yield from results
+
+
+def run_indexed(context, parallel, task, total, *, label, chunksize, record, check_writers):
     """Run a fork-inherited callable once per index and flush worker queues."""
     start = time.monotonic()
     next_fraction = .05
     pool = context.Pool(processes=parallel, initializer=_init_worker, initargs=(task,))
     try:
-        completed = pool.imap_unordered(_run_index, range(total), chunksize=chunksize)
-        for done, _ in enumerate(tqdm.tqdm(
+        completed = _results(pool, total, chunksize, check_writers)
+        for done, result in enumerate(_Progress(
             completed, total=total, desc=f"Population synthesis progress ({label})", unit="sys",
         ), 1):
+            record(result)
             fraction = done / total
             if done == total or fraction >= next_fraction:
                 elapsed = time.monotonic() - start

@@ -1,7 +1,9 @@
 """Copy this file to a working directory and run python run.py.
 
 Change MODE below, or select a mode for one run with e.g. python run.py popbin.
-Results go to data/<mode>/ next to this file. Logs go to logs/popkin.log.
+Results go to data/<mode>/ next to this file. See logs/popkin.log for progress.
+Check logs/run_summary.json for matches and step limits, logs/failed_systems.csv
+for any failed tracks and logs/run_config.json for the actual settings and seed.
 Reusing the same output names replaces earlier results.
 """
 

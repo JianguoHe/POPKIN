@@ -6,6 +6,19 @@ from popkin.config.model_defaults import gw_snr_parameters
 from popkin.constants import sec_per_day
 
 
+def detector_quantity(value, unit=1.):
+    """Validate a detector duration or arm length before attaching its unit."""
+    if isinstance(value, str) and value == "auto":
+        return value
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("GW duration and arm length must be positive or 'auto'") from None
+    if not np.isfinite(value) or value <= 0:
+        raise ValueError("GW duration and arm length must be positive or 'auto'")
+    return value * unit
+
+
 def calc_gw_snr(data, orbit_integration, *, parameters=None):
     """Calculate compact-binary SNRs with the selected LEGWORK detector settings."""
     settings = dict(gw_snr_parameters)
@@ -46,22 +59,11 @@ def calc_gw_snr(data, orbit_integration, *, parameters=None):
         import astropy.units as u
         from legwork import source
 
-        def quantity(value, unit):
-            if isinstance(value, str) and value == "auto":
-                return value
-            try:
-                value = float(value)
-            except (TypeError, ValueError):
-                raise ValueError("GW duration and arm length must be positive or 'auto'") from None
-            if not np.isfinite(value) or value <= 0:
-                raise ValueError("GW duration and arm length must be positive or 'auto'")
-            return value * unit
-
         sc_params = {
             "instrument": settings["instrument"],
             "custom_psd": settings["custom_psd"],
-            "t_obs": quantity(settings["t_obs_yr"], u.yr),
-            "L": quantity(settings["arm_length_m"], u.m),
+            "t_obs": detector_quantity(settings["t_obs_yr"], u.yr),
+            "L": detector_quantity(settings["arm_length_m"], u.m),
             "approximate_R": settings["approximate_R"],
             "confusion_noise": settings["confusion_noise"],
         }

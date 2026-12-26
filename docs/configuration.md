@@ -203,6 +203,95 @@ a dictionary with a `binary` list and optional `star1` and `star2` lists.
 See the [binary grid example](../examples/popbin/run.py) for field names.
 `output_format` accepts `"parquet"`, `"csv"`, `"hdf5"` or `"npy"`.
 
+## Run records
+
+All four modes write records automatically under the workspace's `logs/`.
+The public call still returns the output directory. Before population JIT
+warm-up and catalogue cleanup, POPKIN checks the chosen grid, targets, fields
+and required packages. The console shows the grid size multiplied by the
+number of metallicity batches. For filters with calls or indexing, some
+checks must wait until the expression runs on a real track.
+
+| File | What to check |
+| --- | --- |
+| `popkin.log` | Run ID, progress, timing, warnings and fatal errors |
+| `run_config.json` | Effective `config` including defaults and resolved paths, plus `software` versions and Git information when available |
+| `run_summary.json` | Status, timings, counts, failed weight and per-target row counts for each batch |
+| `failed_systems.csv` | One row per failed system, created only if a failure occurs |
+
+Start with the summary when a catalogue is empty.
+
+| Status | Meaning |
+| --- | --- |
+| `completed` | All tracks completed and the requested output was written. |
+| `no_matches` | Every population track completed but none met the selection. |
+| `partial` | Some systems failed. Check the CSV before using the remaining sample. |
+| `failed` | All systems failed or a run-level error stopped the calculation. Inspect `error` and the log. |
+| `running` | The final summary has yet to be written. A forcibly terminated process can leave this status behind. |
+
+When only some tracks hit the step limit and all others finish normally,
+the summary uses `INFO` and retains the `partial` status and failure CSV.
+Evolution and postprocessing errors or a failed run still trigger a warning.
+
+For example, to check a population run from the workspace directory,
+
+```python
+import json
+from pathlib import Path
+
+summary = json.loads(Path("logs/run_summary.json").read_text())
+print(summary["status"], summary["matched_systems"], summary["output_rows"])
+for batch in summary["batches"]:
+    print(batch["label"], batch["failed_weight"], batch["outputs"])
+```
+
+Each fixed metallicity repeats the grid. Within a batch, a system counts
+once toward `matched_systems` even if it meets several targets. Each target
+has its own count. `output_rows` includes all rows written to all files,
+including retained history and the three BSE tables. A match can precede
+an orbit failure. Use the per-file row counts to check what was saved.
+
+`successful_evolutions` counts tracks that saved the requested endpoint,
+including those with a later counting or orbit failure. Evolution errors,
+step limits and postprocessing failures are separate categories.
+`failed_weight` and `initial_weight` are grid weights for that metallicity
+batch. For Galactic present-day counts, apply the scientific selection
+and sum `num` in the catalogue.
+
+The failure CSV records the track index, mass and orbit inputs, birth
+and stellar-fit metallicities, weight, stage, reason and step counter.
+`time_myr` is the internal clock. The last saved state can be earlier,
+so compare `last_saved_time_myr` with `end_time_myr`. SSE and BSE retain
+the available rows of a truncated track. Population runs skip that system.
+Run-level exceptions still propagate to the caller.
+
+`systems_per_second` uses `processed_systems / seconds.processing`. In a
+population run this covers the worker pool, including selection, orbits
+and queue waits. Sampling, explicit JIT warm-up, writer startup and
+shutdown (`output`), and file merging are timed separately. Single-track
+JIT is lazy and has no explicit warm-up. The two `*_worker_sum` durations
+add elapsed times across workers and can exceed wall time. Use
+`seconds.total` for the whole run.
+
+The parent process prepares the Milky Way birth sampler before starting
+the `parallel` evolution workers. Agama can use OpenMP threads during that
+preparation. When comparing sampling times, check `software.thread_env`
+in `run_config.json`. It records the OpenMP and OpenBLAS thread settings.
+A null value means the environment variable was unset.
+
+For a fresh random draw, `sampling_seed=None` generates a concrete seed
+in `run_config.json`. Copy that integer into your configuration to repeat
+the sampling. Track randomness uses `index`. Compare parallel output by
+index within a batch because file order can vary. The JSON is a record
+of the run. Age-window keys are strings such as `"(0.0, 1.0)"`, and custom
+callables are identified by name. Keep their Python definitions and any
+uncommitted source changes alongside your research inputs.
+
+Reusing a workspace moves earlier JSON and failure records to a dated
+subdirectory of `logs/history/`. The text log appends across runs. Keep
+separate workspaces for concurrent runs and separate output paths to
+preserve the catalogues themselves.
+
 ## Exploring several configurations
 
 Use distinct output paths to keep previous results. Reusing a directory

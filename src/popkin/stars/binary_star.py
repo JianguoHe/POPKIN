@@ -135,7 +135,7 @@ class BinaryStar:
             self.star2.update()
 
             # Ia and PISN leave no remnant, so the binary orbit disappears.
-            if self.star1.event in {'Ia', 'PISN'} or self.star2.event in {'Ia', 'PISN'}:
+            if self.star1.event in ('Ia', 'PISN') or self.star2.event in ('Ia', 'PISN'):
                 self.process_massless_SN()
                 continue
 
@@ -150,7 +150,7 @@ class BinaryStar:
 
             # If a supernova occurs but the binary remains bound.
             # 若发生超新星爆炸, 同时双星系统没有瓦解
-            if self.star1.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'} or self.star2.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
+            if self.star1.event in ('AIC', 'ECSN', 'CCSN', 'PPISN') or self.star2.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
                 # If mass transfer was still occurring before the supernova.
                 # 如果超新星爆炸前仍在向伴星转移物质
                 if self.state == 'semidetached':
@@ -195,7 +195,7 @@ class BinaryStar:
             # A Type Ia SN occurs when a He WD accretes helium-rich material up to 0.7 Msun,
             # or when a CO WD accretes more than 0.15 Msun of helium-rich material.
             # 当氦白矮星吸积富氦物质达到0.7M_sun、碳氧白矮星吸积超过0.15M_sun富氦物质，都会发生Ia SN
-            if self.star1.event in {'Ia', 'PISN'} or self.star2.event in {'Ia', 'PISN'}:
+            if self.star1.event in ('Ia', 'PISN') or self.star2.event in ('Ia', 'PISN'):
                 self.process_massless_SN()
                 continue
             
@@ -480,7 +480,7 @@ class BinaryStar:
         self.event = 'disrupt'
         # Both components can be destroyed in the same timestep, leaving no survivor velocity to calculate.
         if self.star1.type != 15 or self.star2.type != 15:
-            if self.star1.event in {'Ia', 'PISN'}:
+            if self.star1.event in ('Ia', 'PISN'):
                 self.supernova_in_binary(self.star1, self.star2)
             else:
                 self.supernova_in_binary(self.star2, self.star1)
@@ -529,8 +529,8 @@ class BinaryStar:
 
         # For stars that just underwent a supernova, set all mass-loss/transfer rates to zero to prevent further evolution.
         # 对于发生超新星爆炸的恒星, 将其质量变化率为零, 防止继续演化
-        for star in [self.star1, self.star2]:
-            if star.event in {'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'}:
+        for star in (self.star1, self.star2):
+            if star.event in ('AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'):
                 star.mdot = star.mdot_wind = star.mdot_wind_loss = star.mdot_wind_acc = star.mdot_mt = 0
 
         # Clear transient event and kick-velocity records.
@@ -584,12 +584,10 @@ class BinaryStar:
     #                                                    检查充满洛希瓣情况
     # ------------------------------------------------------------------------------------------------------------------
     def check_overfill(self):
-        stars = [self.star1, self.star2]
-        q = [self.q1, self.q2]
         # Use the ratio between the stellar mass-transfer radius and the periastron Roche-lobe radius.
         # 考虑恒星半径和对应的近心点洛希瓣半径的比值
-        r_rl = [self.star1.R_mt / (self.star1.R_rl * (1 - self.ecc)),
-                self.star2.R_mt / (self.star2.R_rl * (1 - self.ecc))]
+        r_rl = (self.star1.R_mt / (self.star1.R_rl * (1 - self.ecc)),
+                self.star2.R_mt / (self.star2.R_rl * (1 - self.ecc)))
 
         # Neither component overfills its Roche lobe.
         # 双星都未充满洛希瓣
@@ -598,7 +596,9 @@ class BinaryStar:
 
         # Choose the component with the deeper Roche-lobe overflow.
         # 确定充满洛希瓣程度更深的恒星
-        i = r_rl.index(max(r_rl))
+        stars = (self.star1, self.star2)
+        q = (self.q1, self.q2)
+        i = 1 if r_rl[1] > r_rl[0] else 0
 
         # Record the first donor-side mass-transfer case for the current donor.
         if stars[i].first_mt_case == 0:
@@ -1211,7 +1211,7 @@ class BinaryStar:
 
         # Check whether the newly formed star immediately undergoes a supernova.
         # 检查新恒星是否发生超新星爆炸
-        if stars[i].event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
+        if stars[i].event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
             stars[i].SN_kick()
 
         stars[1 - i].type = 15
@@ -1344,9 +1344,9 @@ class BinaryStar:
 
             # If a supernova occurs after CE, apply the natal kick to the binary orbit.
             # 如果发生超新星爆炸, 考虑natal kick对轨道的影响
-            if self.star1.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
+            if self.star1.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
                 self.star1.SN_kick()
-            if self.star2.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
+            if self.star2.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
                 self.star2.SN_kick()
             self.check_SN()
 
@@ -1454,7 +1454,7 @@ class BinaryStar:
         stars[i].StellarCal()
         stars[i].StellarProp()
 
-        if stars[i].event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
+        if stars[i].event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
             stars[i].SN_kick()
 
         stars[1 - i].type = 15
@@ -1541,11 +1541,13 @@ class BinaryStar:
     #                                                 检查是否发生超新星爆炸
     # ------------------------------------------------------------------------------------------------------------------
     def check_SN(self):
-        if self.star1.event in {'Ia', 'PISN'} or self.star2.event in {'Ia', 'PISN'}:
+        if self.star1.event == 'None' and self.star2.event == 'None':
+            return
+        if self.star1.event in ('Ia', 'PISN') or self.star2.event in ('Ia', 'PISN'):
             self.process_massless_SN()
             return
 
-        sn_events = {'AIC', 'ECSN', 'CCSN', 'PPISN'}
+        sn_events = ('AIC', 'ECSN', 'CCSN', 'PPISN')
         star1_explodes = self.star1.event in sn_events
         star2_explodes = self.star2.event in sn_events
 
@@ -1609,7 +1611,7 @@ class BinaryStar:
             self.event = 'disrupt'
             # Record the runaway velocities after binary disruption.
             # 记录双星瓦解后的逃逸速度
-            if self.star1.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
+            if self.star1.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
                 self.v1_offset = v1_runaway
                 self.v2_offset = v2_runaway
             else:
@@ -1620,7 +1622,7 @@ class BinaryStar:
         else:
             # Record the runaway velocity of the surviving companion.
             # 记录伴星逃逸速度
-            if self.star1.event in {'Ia', 'PISN'}:
+            if self.star1.event in ('Ia', 'PISN'):
                 self.v2_offset = v2_runaway
             else:
                 self.v1_offset = v2_runaway
@@ -1710,9 +1712,7 @@ class BinaryStar:
         self.mdot_wind()
         # Spin angular-momentum loss/gain caused by stellar winds.
         # 自旋角动量的变化率
-        for i in range(2):
-            star1 = [self.star1, self.star2][i]
-            star2 = [self.star1, self.star2][1 - i]
+        for star1, star2 in ((self.star1, self.star2), (self.star2, self.star1)):
             term1 = star1.mdot_wind_loss * star1.spin * star1.R ** 2
             term2 = star1.mdot_wind_acc * star2.spin * star2.R ** 2 * wind_angular_momentum_efficiency
             star1.jdot_wind = (term1 + term2) * (2 / 3)
@@ -1731,9 +1731,7 @@ class BinaryStar:
     # Wind mass loss and wind accretion.
     # 星风质量损失/星风吸积
     def mdot_wind(self):
-        for i in range(2):
-            star1 = [self.star1, self.star2][i]
-            star2 = [self.star1, self.star2][1 - i]
+        for star1, star2 in ((self.star1, self.star2), (self.star2, self.star1)):
             # Compute the wind mass-loss rate of star1 and store it as mdot_wind_loss.
             # 计算 star1 的星风质量损失率，用 mdot_wind_loss 表示
             star1.cal_mdot_wind(self.ecc)
@@ -1777,9 +1775,7 @@ class BinaryStar:
 
         # For stars close to Roche-lobe filling, include tidal circularization, orbital shrinkage, and spin evolution.
         # 对于非简并星或充满洛希瓣的简并星, 考虑潮汐带来的圆化、轨道收缩和自旋
-        for i in range(2):
-            star1 = [self.star1, self.star2][i]
-            star2 = [self.star1, self.star2][1 - i]
+        for star1, star2 in ((self.star1, self.star2), (self.star2, self.star1)):
 
             q = star2.mass / star1.mass
             if (star1.type <= 9 and star1.R >= 0.01 * star1.R_rl) or (star1.type >= 10 and star1.R >= star1.R_rl):
@@ -2024,28 +2020,34 @@ class BinaryStar:
     #                                                        事件映射
     # ------------------------------------------------------------------------------------------------------------------
     def event_map(self):
-        event_mapping = {
-            'CE': b'CE',
-            'RLOF begin': b'RLOF begin',
-            'RLOF end': b'RLOF end',
-            'merge': b'merge',
-            'disrupt': b'disrupt',
-            'None': b'None'
-        }
-        return event_mapping.get(self.event)
+        if self.event == 'None':
+            return b'None'
+        if self.event == 'CE':
+            return b'CE'
+        if self.event == 'RLOF begin':
+            return b'RLOF begin'
+        if self.event == 'RLOF end':
+            return b'RLOF end'
+        if self.event == 'merge':
+            return b'merge'
+        if self.event == 'disrupt':
+            return b'disrupt'
+        return None
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                                   State mapping
     #                                                      状态映射
     # ------------------------------------------------------------------------------------------------------------------
     def state_map(self):
-        state_mapping = {
-            'detached': b'detached',
-            'semidetached': b'semidetached',
-            'contact': b'contact',
-            'disrupted': b'disrupted'
-        }
-        return state_mapping.get(self.state)
+        if self.state == 'detached':
+            return b'detached'
+        if self.state == 'semidetached':
+            return b'semidetached'
+        if self.state == 'contact':
+            return b'contact'
+        if self.state == 'disrupted':
+            return b'disrupted'
+        return None
 
     @staticmethod
     def rl_ratio(q):

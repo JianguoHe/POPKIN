@@ -159,7 +159,7 @@ class SingleStar:
             self.update()
 
             # Record terminal events; preserve them for the binary driver when loop=False.
-            if self.event in {'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'}:
+            if self.event in ('AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'):
                 self.dt = 1e-6
                 # Normal single-star evolution.
                 if loop:
@@ -263,7 +263,7 @@ class SingleStar:
 
         # For main-sequence stars, update the initial mass and stellar age.
         # 如果是主序星, 同时更新初始质量和恒星年龄
-        if self.type in {0, 1, 7}:
+        if self.type in (0, 1, 7):
             self.mass0 = self.mass
             # Fractional age within the current evolutionary phase.
             # 年龄在当前演化阶段的占比
@@ -286,7 +286,7 @@ class SingleStar:
         # which does not affect this HG update.
         # 这里我去掉了self.mass0 <= self.zpars[3]的限制, 因为原bse在CE merge中总是更新HG初始质量/年龄, 而且我也找不到限制的理由,
         # 因为大质量和中等质量唯一的区别在于是否出现巨星分支, 并不影响HG的改变
-        if self.type == 2:
+        elif self.type == 2:
             mass0_old = self.mass0
             age_frac = (self.age - self.tm) / (self.tscls[1] - self.tm)
             # Temporarily update the initial mass and check whether the BGB core mass exceeds the current core mass.
@@ -304,9 +304,10 @@ class SingleStar:
             else:
                 self.age = self.tm + (self.tscls[1] - self.tm) * age_frac
 
-        # Determine timescales, characteristic luminosities, and giant-branch parameters for each evolutionary phase.
-        # 确定恒星的不同演化阶段的时标、标志性光度、巨星分支参数
-        self.StellarCal()
+        else:
+            # Both branches above already computed these for the accepted mass.
+            # Changing the fractional age does not change StellarCal inputs.
+            self.StellarCal()
 
         # Determine luminosity, radius, core mass, core radius, convective-envelope mass/radius, and gyration coefficients.
         # 确定恒星的光度、半径、核质量、核半径、对流包层质量/半径/转动惯量系数
@@ -318,7 +319,7 @@ class SingleStar:
 
         # If a supernova occurs, record the center-of-mass velocity offset.
         # 如果发生超新星爆炸, 记录质心速度偏移
-        if self.event in {'AIC', 'ECSN', 'CCSN', 'PPISN'}:
+        if self.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
             self.SN_kick()
 
         # For a non-degenerate Roche-lobe-filling donor, the computed radius is the fitted radius, while the true
@@ -372,7 +373,7 @@ class SingleStar:
 
         # Update the Kelvin-Helmholtz timescale.
         self.tau_kh = 3.138e7 * self.mass / (self.R * self.L)
-        if self.type in {0, 1, 7} or self.type >= 10:
+        if self.type in (0, 1, 7) or self.type >= 10:
             self.tau_kh = self.tau_kh * self.mass
         else:
             self.tau_kh = self.tau_kh * (self.mass - self.M_core)
@@ -402,16 +403,21 @@ class SingleStar:
     #                                                    Event mapping
     # ------------------------------------------------------------------------------------------------------------------
     def event_map(self):
-        event_mapping = {
-            'AIC': b'AIC',
-            'ECSN': b'ECSN',
-            'CCSN': b'CCSN',
-            'PPISN': b'PPISN',
-            'PISN': b'PISN',
-            'Ia': b'Ia',
-            'None': b'None'
-        }
-        return event_mapping.get(self.event)
+        if self.event == 'None':
+            return b'None'
+        if self.event == 'AIC':
+            return b'AIC'
+        if self.event == 'ECSN':
+            return b'ECSN'
+        if self.event == 'CCSN':
+            return b'CCSN'
+        if self.event == 'PPISN':
+            return b'PPISN'
+        if self.event == 'PISN':
+            return b'PISN'
+        if self.event == 'Ia':
+            return b'Ia'
+        return None
 
     # ------------------------------------------------------------------------------------------------------------------
     #                             Set appropriate initial spin and angular momentum for the star
@@ -422,7 +428,7 @@ class SingleStar:
 
         # Set initial spin based on main-sequence fitting data (spin-orbit coupling model only applies to binaries)
         # 根据主序星拟合数据设置主序初始自旋(自旋-轨道耦合模型只对双星起作用)
-        if initial_spin_scheme in {'fitting', 'spin-orbit-resonance'}:
+        if initial_spin_scheme in ('fitting', 'spin-orbit-resonance'):
             vrot = 330 * self.mass0 ** 3.3 / (15 + self.mass0 ** 3.45)
             self.spin = 45.35 * vrot / self.R
         else:
@@ -1295,7 +1301,7 @@ class SingleStar:
     # ------------------------------------------------------------------------------------------------------------------
     def SN_kick(self):
         # PPISN remnants receive no natal kick in the default COMPAS model.
-        if self.event in {'PPISN', 'PISN'}:
+        if self.event in ('PPISN', 'PISN'):
             self.v_kick = np.zeros(3)
         # Neutron star or black hole formed through AIC.
         elif self.event == 'AIC':
@@ -1626,7 +1632,7 @@ class SingleStar:
         self.GB[11] = self.mc_bagb(self.mass0)
 
         # Now to find Ltp and ttp using Mc,He,tp
-        mcbagb = self.mc_bagb(self.mass0)
+        mcbagb = self.GB[11]
         mc1 = mcbagb
         # The star undergoes dredge-up at Ltp causing a decrease in Mc, He
         if 0.8 <= mc1 < 2.25:
