@@ -1,6 +1,6 @@
 """Regression checks for Marchant pair instability and its orbital response.
 
-Run with ``python tests/test_evolve/test_pair_instability.py``.
+Run with ``python -m pytest -q tests/evolve/test_pair_instability.py``.
 """
 
 import unittest

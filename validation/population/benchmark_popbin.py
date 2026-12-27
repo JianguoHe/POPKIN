@@ -14,7 +14,7 @@ def benchmark_config(workers):
     return POPBINConfig(
         jit_enabled=True, parallel=workers, n_grid=32, sampling_seed=1,
         environment="milky_way", milky_way=MilkyWayConfig(enable_orbital_integration=False),
-        enable_gw_snr=False, m1_range=(1., 50.), m2_range=(.5, 50.),
+        enable_gw_snr=False, m1_range=(1., 50.), q_range=(.1, 1.),
         targets=[{
             "filename": "WD_Be",
             "star1": "(type == 'HeWD') | (type == 'COWD') | (type == 'ONeWD')",

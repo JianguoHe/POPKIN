@@ -6,6 +6,116 @@ Top-level options shared by both population synthesis modes.
 
 [All parameters](index.md) · [Configuration guide](../configuration.md)
 
+## imf_scheme
+
+Number-normalized mass distribution of single stars and binary primaries. Keep m_range or m1_range within its support. A narrower selection retains its full-population weight.
+
+- Top level in POPSIN, POPBIN
+- Type `str`
+- Default `'kroupa2001'`
+
+| Option | Meaning in POPKIN |
+| --- | --- |
+| `'kroupa2001'` **(default)** | Kroupa (2001), Eq. 2. Use dN/dM proportional to M^−1.3 below 0.5 M_sun and M^−2.3 above it. POPKIN normalizes the stellar part over 0.08–150 M_sun. [DOI 10.1046/j.1365-8711.2001.04022.x](https://doi.org/10.1046/j.1365-8711.2001.04022.x) |
+| `'kroupa1993'` | Kroupa, Tout & Gilmore (1993) slopes −1.3, −2.2, −2.7 at breaks of 0.5 and 1 M_sun. Set m_range or m1_range within 0.1–100 M_sun. |
+| `'weisz2015'` | Weisz et al. (2015) measured a high-mass slope in young M31 clusters above 2 M_sun. POPKIN uses −1.3, −2.3 and −2.45 in dN/dM with breaks at 0.5 and 1 M_sun. Set m_range or m1_range within 0.08–100 M_sun. |
+
+```python
+POPBINConfig(imf_scheme='kroupa2001')
+```
+
+## binary_fraction
+
+Fraction of systems with companions at each primary mass. Also accepts a constant in [0, 1] or a function of scalar and array masses. The grid integrates this fraction with the IMF.
+
+- Top level in POPSIN, POPBIN
+- Type `str | float | Callable`
+- numeric values >= 0 and <= 1
+- Default `'offner2023'`
+
+| Option | Meaning in POPKIN |
+| --- | --- |
+| `'offner2023'` **(default)** | POPKIN sigmoid fit to nine multiplicity fractions in Offner et al. (2023), Table 1. Count each multiple, including triples, as one effective binary. The fit extrapolates above 50 M_sun and does not measure the close-binary fraction. |
+| `'haaften2013'` | Van Haaften et al. (2013), Eq. A.2. Use 0.5 + 0.25 log10(M1/M_sun) on 0.08–100 M_sun. POPKIN holds the fraction at one above 100 M_sun. |
+
+```python
+POPBINConfig(binary_fraction='offner2023')
+```
+
+## binary_mass_ratio_scheme
+
+Birth distribution of q = M2/M1. Use the same setting in POPSIN and POPBIN to convert formed stellar mass to a common number of systems.
+
+- Top level in POPSIN, POPBIN
+- Type `str`
+- Default `'uniform'`
+
+| Option | Meaning in POPKIN |
+| --- | --- |
+| `'uniform'` **(default)** | Constant density from the IMF minimum divided by M1 to 1. This is uniform in M2 at fixed M1. |
+| `'sana2012'` | Galactic O-star fit, p(q) proportional to q^−0.1 from 0.1 to 1. POPKIN also requires M2 at least the IMF minimum. Applying this law to other primaries is an extrapolation. [DOI 10.1126/science.1223344](https://doi.org/10.1126/science.1223344) |
+| `'popkin2026'` | Mass-ratio marginal of the POPKIN joint model over its full period range. The native law uses q >= 0.1 and the IMF mass floor. Combine low-mass fits from Offner et al. (2023) with Moe & Di Stefano (2017) across 0.6–0.8 M_sun. Freeze the latter above 40 M_sun. Use the same orbit model to recover the joint distribution. [DOI 10.3847/1538-4365/aa6fb6](https://doi.org/10.3847/1538-4365/aa6fb6) |
+
+```python
+POPBINConfig(binary_mass_ratio_scheme='uniform')
+```
+
+## binary_orbit_scheme
+
+POPBIN orbit model. POPSIN accepts this setting without using it. Use log10_period_range for periods or sep_range for separation. If only the other range is supplied, POPBIN reports it and uses the model default without converting the cut. The popkin2026 law conditions the period on both masses. Other laws share one orbital grid.
+
+- Top level in POPSIN, POPBIN
+- Type `str`
+- Default `'sana2012'`
+
+| Option | Meaning in POPKIN |
+| --- | --- |
+| `'sana2012'` **(default)** | POPKIN extends the Galactic O-star period law p(x) proportional to x^−0.55, x = log10(P/day), from x = 0.15–3.5 to 0.15–5.5. Longer periods and other primary masses are extrapolations. [DOI 10.1126/science.1223344](https://doi.org/10.1126/science.1223344) |
+| `'raghavan2010'` | Solar-type field comparison (F6–K3, roughly 0.75–1.25 M_sun). The observed pairs include orbits in higher multiples. Applying the fit at birth or to other masses requires extra assumptions. The default window 0.15–5.5 contains 56.55% of the full normal distribution in log10(P/day) with mean 5.03 and dispersion 2.28. [DOI 10.1088/0067-0049/190/1/1](https://doi.org/10.1088/0067-0049/190/1/1) |
+| `'hurley2002'` | Hurley et al. (2002). Use a uniform density in log separation on 3–10000 R_sun. Set sep_range in solar radii. |
+| `'popkin2026'` | Conditional period at fixed M1 and q from the POPKIN joint model, log10(P/day) from 0.15 to 8.0 with a mass-dependent inner-pair limit. Native mode requires q >= 0.1. Set binary_low_q_scheme to survey to add a separate low-q period law. [DOI 10.3847/1538-4365/aa6fb6](https://doi.org/10.3847/1538-4365/aa6fb6) |
+
+```python
+POPBINConfig(binary_orbit_scheme='sana2012')
+```
+
+## binary_ecc_scheme
+
+POPBIN eccentricities. Draw one per binary without extra weight. Only moe2017 depends on mass and period. POPSIN ignores this setting.
+
+- Top level in POPSIN, POPBIN
+- Type `str`
+- Default `'zero'`
+
+| Option | Meaning in POPKIN |
+| --- | --- |
+| `'zero'` **(default)** | Start all binaries on circular orbits (e = 0). |
+| `'uniform'` | Choose equally among ten discrete eccentricities from 0.0 through 0.9 in steps of 0.1. |
+| `'thermal'` | Draw continuously with density p(e) = 2e for 0 ≤ e < 1. |
+| `'sana2012'` | O-star marginal distribution p(e) proportional to e^−0.42 on 0–0.9, independent of period. Short-period pairs may start in contact. [DOI 10.1126/science.1223344](https://doi.org/10.1126/science.1223344) |
+| `'moe2017'` | Moe & Di Stefano (2017) fit given primary mass and period. Circular at short periods. The density tapers to zero above 80% of the eccentricity ceiling. Extrapolate the late-type fit below 0.8 M_sun. For Hurley orbits compute the period from both masses and separation. [DOI 10.3847/1538-4365/aa6fb6](https://doi.org/10.3847/1538-4365/aa6fb6) |
+
+```python
+POPBINConfig(binary_ecc_scheme='zero')
+```
+
+## binary_low_q_scheme
+
+Treatment of stellar companions below q = 0.1. Use the same choice in POPSIN and POPBIN. The grid selection q_range is applied afterwards.
+
+- Top level in POPSIN, POPBIN
+- Type `str`
+- Default `'native'`
+
+| Option | Meaning in POPKIN |
+| --- | --- |
+| `'native'` **(default)** | Use each law on its original support. Sana and POPKIN ratios start at 0.1. |
+| `'survey'` | Experimental extension for sana2012 and popkin2026 down to the stellar mass floor. Use a flat low-q branch with a separate frequency informed by A/F and B-star surveys. With offner2023 preserve the high-q fraction above 1.6 M_sun and total multiplicity below 1.25 M_sun. Other binary fractions retain their specified total. Uniform q stays uniform. POPKIN periods use a separate low-q fit. Other orbital laws retain their own periods. Above 16 M_sun the prescription is an extrapolation. See docs/low_q.md. |
+
+```python
+POPBINConfig(binary_low_q_scheme='native')
+```
+
 ## environment
 
 Formation environment and interpretation of population weights.
@@ -55,45 +165,9 @@ Number of worker processes for population synthesis.
 POPBINConfig(parallel=4)
 ```
 
-## imf_scheme
-
-Initial mass function of single stars and binary primaries.
-
-- Top level in POPSIN, POPBIN
-- Type `str`
-- Default `'kroupa2002'`
-
-| Option | Meaning in POPKIN |
-| --- | --- |
-| `'kroupa2002'` **(default)** | Kroupa (2002). POPKIN uses a mass range of 0.08–150 M_sun and a high-mass exponent of -2.3 above 1 M_sun. |
-| `'kroupa1993'` | Kroupa et al. (1993). The mass range is 0.1–100 M_sun with a steeper high-mass exponent of -2.7 above 1 M_sun. |
-| `'weisz2015'` | Weisz et al. (2015). The M31-based fit spans 0.08–100 M_sun with a high-mass exponent of -2.45 above 1 M_sun. |
-
-```python
-POPBINConfig(imf_scheme='kroupa2002')
-```
-
-## binary_fraction
-
-Fraction of systems with companions. Also accepts a constant fraction or a function of primary mass.
-
-- Top level in POPSIN, POPBIN
-- Type `str | float | Callable`
-- numeric values >= 0 and <= 1
-- Default `'offner2023'`
-
-| Option | Meaning in POPKIN |
-| --- | --- |
-| `'offner2023'` **(default)** | Use POPKIN’s sigmoid fit to the total multiplicity fractions in Offner et al. (2023), Table 1. Treat systems with companions as binaries. The fit extrapolates above 50 M_sun. |
-| `'haaften2013'` | Use the van Haaften et al. (2013) relation, 0.5 + 0.25 log10(M1/M_sun), clipped to the interval [0, 1]. |
-
-```python
-POPBINConfig(binary_fraction='offner2023')
-```
-
 ## sampling_method
 
-Sample once per grid cell or use fixed grid coordinates.
+Choose the representative point of each cell. Weights integrate the selected system distribution over each cell, including any mass-ratio cut.
 
 - Top level in POPSIN, POPBIN
 - Type `str`
@@ -101,8 +175,8 @@ Sample once per grid cell or use fixed grid coordinates.
 
 | Option | Meaning in POPKIN |
 | --- | --- |
-| `'jitter'` **(default)** | Draw a random coordinate within each cell while keeping its integrated probability. Set sampling_seed for repeatable draws. |
-| `'grid'` | Use fixed coordinates. With more than one point, include both endpoints of the sampled interval. |
+| `'jitter'` **(default)** | Draw from the model distribution conditional on each logarithmic cell. Set sampling_seed for repeatable draws. |
+| `'grid'` | Use fixed logarithmic coordinates. With more than one point, include both endpoints of the feasible interval. Skip cells with zero probability. |
 
 ```python
 POPBINConfig(sampling_method='jitter')

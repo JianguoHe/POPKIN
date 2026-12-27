@@ -31,10 +31,11 @@ popkin.search("wind")
 | --- | --- | --- | --- |
 | [`aic_kick_maxwellian_sigma`](evolution.md#aic_kick_maxwellian_sigma) | Inside `evolution=EvolutionConfig(...)` | SSE, BSE, POPSIN, POPBIN | EvolutionConfig |
 | [`bar_parameters`](milkyway.md#bar_parameters) | Inside `milky_way=MilkyWayConfig(...)` | POPSIN, POPBIN | MilkyWayConfig |
-| [`binary_ecc_scheme`](popbin.md#binary_ecc_scheme) | Top level | POPBIN | POPBINConfig |
+| [`binary_ecc_scheme`](population.md#binary_ecc_scheme) | Top level | POPSIN, POPBIN | PopulationConfig |
 | [`binary_fraction`](population.md#binary_fraction) | Top level | POPSIN, POPBIN | PopulationConfig |
-| [`binary_mass_ratio_scheme`](popbin.md#binary_mass_ratio_scheme) | Top level | POPBIN | POPBINConfig |
-| [`binary_orbit_scheme`](popbin.md#binary_orbit_scheme) | Top level | POPBIN | POPBINConfig |
+| [`binary_low_q_scheme`](population.md#binary_low_q_scheme) | Top level | POPSIN, POPBIN | PopulationConfig |
+| [`binary_mass_ratio_scheme`](population.md#binary_mass_ratio_scheme) | Top level | POPSIN, POPBIN | PopulationConfig |
+| [`binary_orbit_scheme`](population.md#binary_orbit_scheme) | Top level | POPSIN, POPBIN | PopulationConfig |
 | [`birth_metallicity_gradients`](milkyway.md#birth_metallicity_gradients) | Inside `milky_way=MilkyWayConfig(...)` | POPSIN, POPBIN | MilkyWayConfig |
 | [`birth_radial_fractions`](milkyway.md#birth_radial_fractions) | Inside `milky_way=MilkyWayConfig(...)` | POPSIN, POPBIN | MilkyWayConfig |
 | [`bulge_parameters`](milkyway.md#bulge_parameters) | Inside `milky_way=MilkyWayConfig(...)` | POPSIN, POPBIN | MilkyWayConfig |
@@ -84,7 +85,6 @@ popkin.search("wind")
 | [`m1`](bse.md#m1) | Top level | BSE | BSEConfig |
 | [`m1_range`](popbin.md#m1_range) | Top level | POPBIN | POPBINConfig |
 | [`m2`](bse.md#m2) | Top level | BSE | BSEConfig |
-| [`m2_range`](popbin.md#m2_range) | Top level | POPBIN | POPBINConfig |
 | [`m_range`](popsin.md#m_range) | Top level | POPSIN | POPSINConfig |
 | [`magnetic_braking_prescription`](evolution.md#magnetic_braking_prescription) | Inside `evolution=EvolutionConfig(...)` | SSE, BSE, POPSIN, POPBIN | EvolutionConfig |
 | [`magnetic_braking_radius_exponent`](evolution.md#magnetic_braking_radius_exponent) | Inside `evolution=EvolutionConfig(...)` | SSE, BSE, POPSIN, POPBIN | EvolutionConfig |
@@ -110,6 +110,7 @@ popkin.search("wind")
 | [`output_precision`](run.md#output_precision) | Top level | SSE, BSE, POPSIN, POPBIN | RunConfig |
 | [`parallel`](population.md#parallel) | Top level | POPSIN, POPBIN | PopulationConfig |
 | [`period`](bse.md#period) | Top level | BSE | BSEConfig |
+| [`q_range`](popbin.md#q_range) | Top level | POPBIN | POPBINConfig |
 | [`radial_change_fraction`](evolution.md#radial_change_fraction) | Inside `evolution=EvolutionConfig(...)` | SSE, BSE, POPSIN, POPBIN | EvolutionConfig |
 | [`reimers_eta`](evolution.md#reimers_eta) | Inside `evolution=EvolutionConfig(...)` | SSE, BSE, POPSIN, POPBIN | EvolutionConfig |
 | [`reimers_tidal_enhancement`](evolution.md#reimers_tidal_enhancement) | Inside `evolution=EvolutionConfig(...)` | SSE, BSE, POPSIN, POPBIN | EvolutionConfig |

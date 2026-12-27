@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from popkin.config import BSEConfig, POPBINConfig, POPSINConfig, PopulationConfig
-from popkin.config import model_defaults as model, output_defaults as output
+from popkin.config import output_defaults as output
 from popkin.runtime.logger import get_logger
 from popkin.tracks import (
     process_binary_star_data, process_single_star_data, struct_dtype_binary, struct_dtype_single,
@@ -107,37 +107,15 @@ def _check_dependencies(config):
 
 
 def _grid(config):
-    from popkin.population import BinaryInitialConditions, StellarPopulationModel
+    from popkin.population import StellarPopulationModel
 
-    binary = isinstance(config, POPBINConfig)
-    binary_config = BinaryInitialConditions(
-        mass_ratio_scheme=config.binary_mass_ratio_scheme,
-        orbit_scheme=config.binary_orbit_scheme, ecc_scheme=config.binary_ecc_scheme,
-    ) if binary else None
-    population = StellarPopulationModel(
-        imf=config.imf_scheme, binary_fraction=config.binary_fraction, binary_config=binary_config,
-    )
-    name = "m1_range" if binary else "m_range"
-    low, high = getattr(config, name)
-    imf = population.imf
-    if low < imf.mass_min or high > imf.mass_max:
-        raise ValueError(f"{name} must be within [{imf.mass_min}, {imf.mass_max}] for {imf.scheme}")
-    common = dict(n_grid=config.n_grid, sampling_method=config.sampling_method, random_seed=config.sampling_seed)
-    if not binary:
-        parameters = population.create_single_star_parameter_space(mass_range=config.m_range, **common)
+    population = StellarPopulationModel(config)
+    if isinstance(config, POPBINConfig):
+        parameters = population.create_binary_star_parameter_space()
     else:
-        if binary_config.orbit_scheme == "sana2012":
-            low, high = config.log10_period_range
-            if low < model.log10_P_min or high > model.log10_P_max:
-                raise ValueError(f"log10_period_range must be within [{model.log10_P_min}, {model.log10_P_max}]")
-            orbit_range = (10. ** low, 10. ** high)
-        else:
-            orbit_range = config.sep_range
-            if orbit_range[0] < model.sep_min or orbit_range[1] > model.sep_max:
-                raise ValueError(f"sep_range must be within [{model.sep_min}, {model.sep_max}]")
-        parameters = population.create_binary_star_parameter_space(
-            m1_range=config.m1_range, m2_range=config.m2_range, orbit_param_range=orbit_range, **common,
-        )
+        parameters = population.create_single_star_parameter_space()
+    if not np.isfinite(parameters).all() or (parameters[:, -1] <= 0.).any():
+        raise ValueError("Population grid requires finite initial conditions and positive weights")
     parameters.setflags(write=False)
     return population, parameters
 
@@ -198,8 +176,11 @@ def preflight(config, report):
         report.total_systems = size * len(plan.batches)
         report.workers = min(config.parallel, size)
         logger.info("Grid: %d systems x %d batches = %d tracks, %s, IMF=%s, binary_fraction=%r, "
-                    "sampling=%s, seed=%s, weight/batch=%.10g", size, len(plan.batches), report.total_systems,
-                    plan.description, population.imf.scheme, population.binary_fraction, config.sampling_method,
+                    "mass_ratio=%s, low_q=%s, orbit=%s, eccentricity=%s, sampling=%s, seed=%s, weight/batch=%.10g",
+                    size, len(plan.batches), report.total_systems, plan.description, population.imf.scheme,
+                    population.binary_fraction, config.binary_mass_ratio_scheme, config.binary_low_q_scheme,
+                    config.binary_orbit_scheme if isinstance(config, POPBINConfig) else "unused",
+                    config.binary_ecc_scheme if isinstance(config, POPBINConfig) else "unused", config.sampling_method,
                     config.sampling_seed, parameters[:, -1].sum(), extra={"console": True})
         births = prepare_environment(config, population, plan.bounds, size)
     return PopulationPlan(parameters, births, tuple(zip(plan.batches, targets)))

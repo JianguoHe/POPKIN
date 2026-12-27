@@ -32,6 +32,31 @@ def _population(cls=POPSINConfig, **changes):
                        max_evolution_time=1., n_grid=3, output_format="npy"), **changes)
 
 
+@pytest.mark.parametrize("scheme, unused, active, bounds, column", [
+    ("hurley2002", "log10_period_range", "sep_range", (3., 10000.), "sep"),
+    ("sana2012", "sep_range", "log10_period_range", (.15, 5.5), "period"),
+    ("raghavan2010", "sep_range", "log10_period_range", (.15, 5.5), "period"),
+])
+def test_orbit_fallback_records_actual_birth_window_once(tmp_path, capsys, scheme, unused, active, bounds, column):
+    config = _population(POPBINConfig, binary_orbit_scheme=scheme, **{unused: (10., 20.)},
+                         m1_range=(1., 1.2), q_range=(.5, .8), parallel=1, sampling_method="grid",
+                         targets=[dict(filename="birth", binary="time == 0")],
+                         output_columns={"binary": ["time", column]})
+    output = run(config, workspace=tmp_path)
+    note = f"{scheme} ignores {unused}"
+    assert capsys.readouterr().out.count(note) == 1
+    log = (tmp_path / "logs/popkin.log").read_text()
+    assert log.count(note) == 1 and f"default {active}={bounds}" in log
+    snap = _read(tmp_path, "run_config")
+    assert snap["inactive_parameters"] == [unused]
+    assert snap["config"][unused] == [10., 20.]
+    assert snap["config"][active] == list(bounds)
+    rows = np.load(output / "birth_Z002.npy")
+    orbit = rows[column][rows["time"] == 0.]
+    expected = bounds if column == "sep" else 10.**np.array(bounds)
+    np.testing.assert_allclose([orbit.min(), orbit.max()], expected, rtol=1.e-12)
+
+
 @pytest.mark.parametrize(("config", "message"), [
     (SSEConfig(output_columns=["unknown"]), "output_columns"),
     (BSEConfig(period=2., star_output_columns=["mass", "mass"]), "duplicate"),
@@ -133,7 +158,7 @@ def test_population_can_filter_and_export_spin_ratio(tmp_path):
     assert rows.dtype.names.index("spin_ratio") == rows.dtype.names.index("spin") + 1
     assert len(rows) and np.all((rows["spin_ratio"] > 0.) & (rows["spin_ratio"] <= 1.))
 
-    binary = _population(POPBINConfig, m1_range=(2., 4.), m2_range=(0.5, 1.),
+    binary = _population(POPBINConfig, m1_range=(2., 4.), q_range=(0.25, .5),
                          targets=[{"filename": "pair", "star1": "spin_ratio > 0"}],
                          output_columns={"binary": ["time"], "star1": ["spin_ratio"], "star2": ["spin_ratio"]})
     data = run(binary, workspace=tmp_path)
@@ -287,12 +312,29 @@ def test_merge_failure_does_not_claim_rows(tmp_path, monkeypatch):
     def fail(*args):
         raise OSError("output unavailable")
 
+    old = tmp_path / "data/popsin/data_Z002.npy"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"previous catalogue")
     monkeypatch.setattr(OutputManager, "_merge_npy", fail)
     with pytest.raises(OSError, match="output unavailable"):
         run(_population(), workspace=tmp_path)
     report = _read(tmp_path)
     assert report["status"] == "failed" and "output unavailable" in report["error"]
     assert report["matched_systems"] == 3 and report["output_rows"] == 0
+    assert old.read_bytes() == b"previous catalogue"
+
+
+def test_failed_batch_preserves_previous_result_but_successful_empty_selection_removes_it(tmp_path):
+    config = _population(n_grid=4, m_range=(1., 2.), parallel=2)
+    data = run(config, workspace=tmp_path)
+    path = data / "data_Z002.npy"
+    previous = path.read_bytes()
+    run(replace(config, max_evolution_steps=1), workspace=tmp_path)
+    assert _read(tmp_path)["status"] == "failed"
+    assert path.read_bytes() == previous
+    run(replace(config, targets=[{"filename": "data", "star": "mass > 500"}]), workspace=tmp_path)
+    assert _read(tmp_path)["status"] == "no_matches"
+    assert not list(data.iterdir())
 
 
 def test_requested_component_phases_reach_bse_csv(tmp_path):

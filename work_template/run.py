@@ -74,9 +74,22 @@ def make_config(mode):
     # simplify_output=True also keeps initial rows, type changes and events.
     # For present-day Galactic counts, filter the rows again and sum num.
 
+    # Both programs share the IMF, binary fraction and mass-ratio law.
+    # For the joint POPKIN model set both ratio and orbit to "popkin2026"
+    # and eccentricity to "moe2017". POPSIN ignores orbit and eccentricity.
+    population = dict(
+        imf_scheme="kroupa2001",
+        binary_fraction="offner2023",
+        binary_mass_ratio_scheme="uniform",  # "uniform", "sana2012", "popkin2026"
+        binary_orbit_scheme="sana2012",  # "sana2012", "hurley2002", "raghavan2010", "popkin2026"
+        binary_ecc_scheme="zero",  # "zero", "uniform", "thermal", "sana2012", "moe2017"
+        binary_low_q_scheme="native",  # "survey" adds an experimental q < 0.1 extension. See docs/low_q.md.
+    )
+
     # POPSIN — single-star population
     if mode == "popsin":
         return POPSINConfig(
+            **population,
             jit_enabled=True,
             environment="milky_way",
             metallicity=None,
@@ -98,15 +111,16 @@ def make_config(mode):
     # POPBIN — binary population
     if mode == "popbin":
         return POPBINConfig(
+            **population,
             jit_enabled=True,
             environment="milky_way",
             metallicity=None,
             milky_way=config_mw,
             n_grid=50,  # Cells per axis. The total number of binaries can be much larger.
             m1_range=(0.1, 150.0),
-            m2_range=(0.1, 150.0),
-            binary_orbit_scheme="sana2012",
-            log10_period_range=(0.15, 5.5),  # log10(P/day). For "hurley2002", use sep_range.
+            q_range=(0.0, 1.0),  # M2/M1.
+            log10_period_range=None,  # log10(P/day), 'None' uses (0.15, 5.5) for Sana/Raghavan or (0.15, 8.0) for popkin2026.
+            sep_range=None,  # R_sun, None uses (3.0, 10000.0) for "hurley2002" only
             sampling_method="jitter",  # "jitter" or "grid"
             sampling_seed=1,
             parallel=4,

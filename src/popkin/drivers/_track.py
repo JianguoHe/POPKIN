@@ -10,6 +10,7 @@ from popkin.tracks import evolution_reached_endpoint
 class TrackResult:
     index: int
     matches: tuple[str, ...] = ()
+    output_rows: tuple[int, ...] = ()
     evolution_seconds: float = 0.
     orbit_seconds: float = 0.
     failure: dict | None = None

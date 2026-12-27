@@ -8,6 +8,8 @@ from popkin.config import MilkyWayConfig
 from popkin.galaxies import MilkyWay
 from popkin.galaxies.MW.birth_sampling import BIRTH_COORDINATE_COLUMNS, PopulationBirthWindow
 
+from ._environment import forward_steps
+
 
 @dataclass(frozen=True)
 class GalacticBirths:
@@ -53,11 +55,11 @@ def galactic_step_counts(time_myr, window, weight, galactic_system_count):
     lower, upper = window.tau_min * 1e3, window.tau_max * 1e3
     if upper - lower != 1000. or lower % 1000. != 0.:
         raise ValueError("Galactic counts require a 1 Gyr window on integer ages")
+    dt = forward_steps(time_myr)
     start, stop = np.searchsorted(time_myr, (lower, upper))
     if stop == len(time_myr) or time_myr[start] != lower or time_myr[stop] != upper:
         raise ValueError(f"Evolution track is missing a birth-window boundary at {lower:g} or {upper:g} Myr")
 
-    dt = np.diff(time_myr, append=time_myr[-1])
     rate = np.zeros(len(time_myr))
     # The mass of the window is already in its sampling probability. Within
     # the window, a constant SFR assigns each row its fraction of the duration.

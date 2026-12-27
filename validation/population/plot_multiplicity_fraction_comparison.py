@@ -9,6 +9,7 @@ from scipy.integrate import cumulative_trapezoid, quad
 from scipy.optimize import least_squares
 from scipy.special import expit
 
+from popkin.config import PopulationConfig
 from popkin.population.imf import InitialMassFunction
 from popkin.population.stellarpop import StellarPopulationModel
 
@@ -87,7 +88,7 @@ def cumulative_system_count(imf, masses):
 def binary_birth_distribution(population):
     """Return dN_binary / (M_formed dM1) using the full population mass budget."""
     imf = population.imf
-    breaks = [mass for mass in (0.5, 1.0) if imf.mass_min < mass < imf.mass_max]
+    breaks = imf.breaks
     imf_integral = quad(imf, imf.mass_min, imf.mass_max, points=breaks)[0]
     mass_norm = imf_integral * population.average_system_mass()
 
@@ -106,7 +107,7 @@ def main():
         constrained_layout=True,
     )
 
-    haaften_population = StellarPopulationModel(binary_fraction="haaften2013")
+    haaften_population = StellarPopulationModel(PopulationConfig(binary_fraction="haaften2013"))
     haaften_fraction = haaften_population.frac_binary
     mass_plot = np.geomspace(0.075, 150.0, 600)
     ax_fraction.errorbar(
@@ -164,12 +165,12 @@ def main():
 
     imf_colors = {
         "kroupa1993": "#4C78A8",
-        "kroupa2002": "#F28E2B",
+        "kroupa2001": "#F28E2B",
         "weisz2015": "#59A14F",
     }
     imf_labels = {
         "kroupa1993": "Kroupa (1993)",
-        "kroupa2002": "Kroupa (2002)",
+        "kroupa2001": "Kroupa (2001)",
         "weisz2015": "Weisz et al. (2015)",
     }
     imf_models = [InitialMassFunction(name) for name in imf_colors]
@@ -192,7 +193,8 @@ def main():
             ("Offner fit", offner_based_fraction, "-"),
             ("van Haaften", "haaften2013", "--"),
         ):
-            population = StellarPopulationModel(imf=imf, binary_fraction=fraction_model)
+            config = PopulationConfig(imf_scheme=imf.scheme, binary_fraction=fraction_model)
+            population = StellarPopulationModel(config, imf=imf)
             cdf = cumulative_birth_mass(imf, masses, population.frac_binary)
             density = binary_birth_distribution(population)
             (line,) = ax_cumulative.plot(
@@ -241,7 +243,7 @@ def main():
     )
     ax_cumulative.text(
         0.025, 0.91,
-        "Solid = Offner fit; dashed = van Haaften.\n"
+        "Solid lines show the Offner fit and dashed lines show van Haaften.\n"
         "Birth mass includes both primary and companion stars.",
         transform=ax_cumulative.transAxes, va="top", ha="left", fontsize=8.5,
     )
@@ -257,7 +259,7 @@ def main():
         f"  f(M) = {low:.4f} + {high - low:.4f} / "
         f"[1 + ({turnover:.4f}/M)^{exponent:.4f}]"
     )
-    print("  M is in solar masses; fit points use geometric mass-bin centers.")
+    print("  M is in solar masses. Fit points use geometric mass-bin centers.")
     print("  M1 [Msun] | Offner-data fit | Haaften 2013")
     for mass in (0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 6.0, 12.0, 30.0, 100.0):
         print(
@@ -273,13 +275,13 @@ def main():
     for scheme, fraction in system_cdf_at_ten.items():
         print(f"  {scheme}: {1 - fraction:.3%}")
 
-    print("Birth mass below 1 Msun in primary mass; binaries per 10^6 Msun formed:")
+    print("Birth mass fraction below 1 Msun and binaries per 10^6 Msun formed")
     for scheme, by_model in results.items():
         print(f"  {scheme}:")
         for name, (mass_fraction, count_8_20, count_20_50) in by_model.items():
             print(
-                f"    {name:11s}:  M1<=1: {mass_fraction:.1%}; "
-                f"M1=8–20: {count_8_20 * 1e6:,.0f}; "
+                f"    {name:11s}  M1<=1: {mass_fraction:.1%}  "
+                f"M1=8–20: {count_8_20 * 1e6:,.0f}  "
                 f"M1=20–50: {count_20_50 * 1e6:,.0f}"
             )
 

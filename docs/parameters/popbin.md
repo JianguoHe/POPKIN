@@ -9,7 +9,7 @@ Binary population with conditional secondary masses and an orbital grid.
 Pass these shared keywords directly to `POPBINConfig(...)`. The class sets `program='popbin'` automatically.
 
 - From `RunConfig` — [`data_dir`](run.md#data_dir), [`evolution`](run.md#evolution), [`max_evolution_time`](run.md#max_evolution_time), [`max_evolution_steps`](run.md#max_evolution_steps), [`output_precision`](run.md#output_precision)
-- From `PopulationConfig` — [`environment`](population.md#environment), [`metallicity`](population.md#metallicity), [`parallel`](population.md#parallel), [`imf_scheme`](population.md#imf_scheme), [`binary_fraction`](population.md#binary_fraction), [`sampling_method`](population.md#sampling_method), [`sampling_seed`](population.md#sampling_seed), [`simplify_output`](population.md#simplify_output), [`output_format`](population.md#output_format), [`milky_way`](population.md#milky_way)
+- From `PopulationConfig` — [`imf_scheme`](population.md#imf_scheme), [`binary_fraction`](population.md#binary_fraction), [`binary_mass_ratio_scheme`](population.md#binary_mass_ratio_scheme), [`binary_orbit_scheme`](population.md#binary_orbit_scheme), [`binary_ecc_scheme`](population.md#binary_ecc_scheme), [`binary_low_q_scheme`](population.md#binary_low_q_scheme), [`environment`](population.md#environment), [`metallicity`](population.md#metallicity), [`parallel`](population.md#parallel), [`sampling_method`](population.md#sampling_method), [`sampling_seed`](population.md#sampling_seed), [`simplify_output`](population.md#simplify_output), [`output_format`](population.md#output_format), [`milky_way`](population.md#milky_way)
 
 Nested settings
 
@@ -30,7 +30,7 @@ POPBINConfig(jit_enabled=True)
 
 ## n_grid
 
-Number of grid cells per primary-mass and orbital axis, and maximum companion grid size.
+Cells per primary and orbital axis, and maximum companion cells per primary. The experimental survey extension grids each side of q = 0.1 separately.
 
 - Top level in POPBIN
 - Type `int`
@@ -54,27 +54,26 @@ Initial primary mass interval.
 POPBINConfig(m1_range=(0.1, 150.0))
 ```
 
-## m2_range
+## q_range
 
-Initial secondary mass interval.
+Initial mass ratio q = M2/M1. Require 0 <= lower < upper <= 1. Intersect with the minimum stellar mass and model limits. With native low-q settings, Sana and POPKIN mass ratios and POPKIN periods start at q = 0.1. Retain the selected probability.
 
 - Top level in POPBIN
 - Type `tuple[float, float]`
-- Unit `M_sun`
-- Default `(0.1, 150.0)`
+- Default `(0.0, 1.0)`
 
 ```python
-POPBINConfig(m2_range=(0.1, 150.0))
+POPBINConfig(q_range=(0.2, 0.8))
 ```
 
 ## log10_period_range
 
-Log orbital-period sampling interval for sana2012.
+None uses (0.15, 5.5) for sana2012 and raghavan2010 or (0.15, 8.0) for popkin2026. A narrower window retains the selected probability. Ignored by hurley2002.
 
 - Top level in POPBIN
-- Type `tuple[float, float]`
+- Type `tuple[float, float] | None`
 - Unit `log10(P/day)`
-- Default `(0.15, 5.5)`
+- Default `None`
 
 ```python
 POPBINConfig(log10_period_range=(0.15, 5.5))
@@ -82,66 +81,15 @@ POPBINConfig(log10_period_range=(0.15, 5.5))
 
 ## sep_range
 
-Semi-major axis sampling interval for hurley2002.
+Semi-major axis window for hurley2002. None uses (3.0, 10000.0). Ignored by period models.
 
 - Top level in POPBIN
-- Type `tuple[float, float]`
+- Type `tuple[float, float] | None`
 - Unit `R_sun`
-- Default `(3.0, 10000.0)`
+- Default `None`
 
 ```python
 POPBINConfig(binary_orbit_scheme='hurley2002', sep_range=(3.0, 10000.0))
-```
-
-## binary_mass_ratio_scheme
-
-Initial companion-to-primary mass ratio distribution.
-
-- Top level in POPBIN
-- Type `str`
-- Default `'uniform'`
-
-| Option | Meaning in POPKIN |
-| --- | --- |
-| `'uniform'` **(default)** | Use a constant density in q = M2/M1. At fixed M1 the companion mass is uniform from the IMF minimum up to M1, restricted by m2_range. |
-
-```python
-POPBINConfig(binary_mass_ratio_scheme='uniform')
-```
-
-## binary_orbit_scheme
-
-Sample orbital period (sana2012) or semi-major axis (hurley2002).
-
-- Top level in POPBIN
-- Type `str`
-- Default `'sana2012'`
-
-| Option | Meaning in POPKIN |
-| --- | --- |
-| `'sana2012'` **(default)** | Sana et al. (2012). Weight log10(P/day) with a power law of exponent −0.55. Set the sampling interval with log10_period_range. |
-| `'hurley2002'` | Hurley et al. (2002). Use a uniform density in log separation. Set sep_range in solar radii. |
-
-```python
-POPBINConfig(binary_orbit_scheme='sana2012')
-```
-
-## binary_ecc_scheme
-
-Initial binary eccentricity distribution.
-
-- Top level in POPBIN
-- Type `str`
-- Default `'zero'`
-
-| Option | Meaning in POPKIN |
-| --- | --- |
-| `'zero'` **(default)** | Start all binaries on circular orbits (e = 0). |
-| `'uniform'` | Choose equally among ten discrete eccentricities from 0.0 through 0.9 in steps of 0.1. |
-| `'thermal'` | Draw a continuous eccentricity with density p(e) = 2e for 0 ≤ e < 1, favouring more eccentric orbits. |
-
-```python
-POPBINConfig(binary_ecc_scheme='zero')
 ```
 
 ## targets

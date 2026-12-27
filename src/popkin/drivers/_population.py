@@ -40,23 +40,29 @@ class PopulationBatch:
         values = dict(Z_birth=birth.Z_birth, Z=birth.Z, weight=row[-1])
         if self.config.program == "popsin":
             return dict(**values, mass=row[0])
-        orbit = "period_days" if self.config.binary_orbit_scheme == "sana2012" else "sep_rsun"
+        orbit = "sep_rsun" if self.config.uses_separation else "period_days"
         return dict(**values, m1=row[0], m2=row[1], ecc=row[3], **{orbit: row[2]})
 
-    def publish(self, data, columns, matches, type_fields):
+    def publish(self, data, columns, matches, type_fields, *, component_events=()):
         """Preserve the first row, transitions, events and each target's matched rows."""
         if not self.config.simplify_output:
             result = select_structured_data(data, columns)
             for name, _ in matches:
                 self._put(name, result)
-            return
+            return (len(result),) * len(matches)
 
         keep = data["event"] != ""
         keep[0] = True
+        for events in component_events:
+            keep |= events != ""
         for key in type_fields:
             keep[1:] |= data[key][1:] != data[key][:-1]
+        lengths = []
         for name, condition in matches:
-            self._put(name, select_structured_data(data, columns, keep | condition))
+            result = select_structured_data(data, columns, keep | condition)
+            self._put(name, result)
+            lengths.append(len(result))
+        return tuple(lengths)
 
     def _put(self, name, data):
         queues = self.output_queues[name]
@@ -86,15 +92,17 @@ def run_population(config, report, plan, evolve, warm_up, *, chunksize, writer_o
             warm_up()
 
     size = len(plan.parameters)
+    # Keep large runs batched, but give small grids enough work for each worker.
+    chunksize = min(chunksize, max(1, size // (4 * report.workers)))
+    initial_weight = plan.parameters[:, -1].sum()
     for metallicity, named_targets in plan.batches:
         logger.info("Starting evolution for %s", metallicity.label, extra={"console": True})
         filenames = [name for name, _ in named_targets]
-        report.start_batch(metallicity.label, size, filenames, plan.parameters[:, -1].sum())
+        report.start_batch(metallicity.label, size, filenames, initial_weight)
         manager = OutputManager(
             parallel=report.workers, data_dir=config.data_dir, output_format=config.output_format,
             output_precision=config.output_precision, context=context, **(writer_options or {}),
         )
-        manager.clean_old_outputs(filenames)
         logger.info("Parallel configuration: workers=%d, chunksize=%d", report.workers, chunksize,
                     extra={"console": True})
         try:
@@ -108,8 +116,14 @@ def run_population(config, report, plan, evolve, warm_up, *, chunksize, writer_o
                             check_writers=manager.check_writer_failures)
             with report.measure("output"):
                 manager.stop()
+            if report.counts.failed_systems == size:
+                # No valid track reached the output stage. This is not a
+                # successful empty selection and must not erase a prior run.
+                manager.abort()
+                logger.warning("All tracks failed for %s. Previous catalogues retained.", metallicity.label)
+                continue
+            with report.measure("merge"):
+                manager.merge_all(expected_rows=report.expected_rows, on_output=report.output)
         except BaseException:
             manager.abort()
             raise
-        with report.measure("merge"):
-            manager.merge_all(on_output=report.output)

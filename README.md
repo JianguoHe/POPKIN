@@ -354,6 +354,11 @@ binary_track = binary.data
 
 Use `POPSINConfig` for single stars or `POPBINConfig` for binaries.
 
+Both programs use `imf_scheme="kroupa2001"` by default. The slopes of
+`dN/dM` are −1.3 and −2.3 with a break at 0.5 solar masses. Use the same
+IMF, binary fraction and `binary_mass_ratio_scheme` in POPSIN and POPBIN
+when combining their rates. All three determine the mass formed per system.
+
 Both programs default to `binary_fraction = "offner2023"`. This is POPKIN's
 fit to the total multiplicity fractions in Table 1 of Offner et al. (2023).
 Systems with companions are represented as binaries. The fit extrapolates
@@ -365,14 +370,32 @@ use a number in `[0, 1]` for a constant fraction.
 initial parameter space. POPKIN applies the configured source-selection criteria,
 writes batch outputs asynchronously, and merges a final catalogue for each run.
 
-Both programs default to `sampling_method="jitter"`, which draws a point
-inside each sampling cell. The default `sampling_seed=1` makes the draws
-repeatable. Use `sampling_method="grid"` for fixed coordinates, including
-both endpoints when there is more than one point along an axis.
+Both programs default to `sampling_method="jitter"`. Each draw follows the
+model distribution within its logarithmic cell. The default
+`sampling_seed=1` makes the draws repeatable for a given implementation.
+Use `sampling_method="grid"` for fixed coordinates. The cell weights integrate
+the IMF and system fractions together. A restricted companion or orbit range
+keeps its probability relative to the full population.
+See [sampling and weights](docs/configuration.md#sampling-and-weights).
 
-For binaries, choose `binary_mass_ratio_scheme`, `binary_ecc_scheme` and
-`binary_orbit_scheme` on `POPBINConfig`. Set `n_grid`, `m1_range`, `m2_range`
-and either `log10_period_range` for `sana2012` or `sep_range` for `hurley2002`.
+Choose the mass-ratio, orbit and eccentricity laws separately in
+[PopulationConfig](docs/parameters/population.md). The defaults are
+`uniform`, `sana2012` and `zero`. For the
+[joint binary model](docs/binary_initial_conditions.md) choose
+`binary_mass_ratio_scheme="popkin2026"`, `binary_orbit_scheme="popkin2026"`
+and `binary_ecc_scheme="moe2017"`. POPSIN ignores the orbit and eccentricity.
+
+Set `n_grid`, `m1_range` and `q_range` on `POPBINConfig`. The latter selects
+`q = M2/M1`, with default `(0., 1.)`. The grid also enforces the stellar
+mass floor and model limits. Use `log10_period_range` for periods or
+`sep_range` for the Hurley semi-major axis. Omit both to use the chosen
+model's default interval. You can also [sample a single primary](docs/binary_initial_conditions.md#sampling-one-primary)
+and inspect the conditional probabilities.
+
+For stellar companions below q = 0.1 with Sana or POPKIN ratios, set
+`binary_low_q_scheme="survey"` in both population programs. See the
+[experimental calibration, assumptions and limitations](docs/low_q.md).
+The default `"native"` retains the original distributions.
 
 For `environment=None`, supply one Z or a list of Z values as `metallicity`.
 The default runs the full grid at Z = 0.01, 0.02 and 0.03. The `"cosmos"`
@@ -407,9 +430,9 @@ The default Galactic output also records `tau_min` and `tau_max` in Gyr.
 `max_evolution_time` must cover the oldest birth window with mass in the
 chosen metallicity interval.
 
-POPSIN uses the IMF weight multiplied by the single-star fraction. A star
-that is completely disrupted contributes no present-day count, but an
-explicitly selected transient can still be recorded in the track.
+For Galactic counts, a track contributes zero after its last surviving
+component disappears. An explicitly selected transient can still be
+recorded at its original time with zero present-day weight.
 
 For stellar evolution, POPSIN and POPBIN in every population environment
 limit the input to the fixed range `0.0001` to `0.03` supported by the

@@ -14,6 +14,9 @@ Some calibration scripts require external observations or local orbit files.
 | Stable transfer and collapse | [Timestep sensitivity of system 8324](evolve/check_mass_transfer.py) |
 | Supernova recoil and escape | [Direct integration of 48 encounters](evolve/check_supernova_orbits.py) |
 | Initial distributions | [Multiplicity fractions](population/plot_multiplicity_fraction_comparison.py) |
+| Period models | [Close binary fraction by primary mass](population/compare_period_models.py) |
+| Galactic counts | [Compare binary initial conditions](population/compare_binary_yields.py) |
+| Population weights | [Full and restricted birth probabilities](population/check_weights.py) |
 | POPBIN performance | [Independent JIT runs](population/benchmark_popbin.py) |
 | Cosmic enrichment | [Metallicity distribution](cosmos/Metallicity_Distribution.py) |
 
@@ -40,6 +43,47 @@ stellar update after disruption. The script reports failed radius fits
 for the 150 + 120 solar mass pair at Z = 0.0001 separately from complete
 tracks. Those mergers can produce a nonpositive fitted terminal radius.
 All other failures stop the check and identify the initial conditions.
+
+Run `python validation/population/check_weights.py` to compare the
+single and binary grid totals with direct integration in linear mass.
+The script exercises three IMFs, both analytic mass-ratio laws, four selections
+including a solar-type period window, four resolutions, fixed grids
+and four jitter seeds. Its errors are absolute probability
+differences. This checks the initial weights only. Selected evolutionary
+channels need separate convergence tests.
+
+Run `python validation/population/compare_period_models.py` to compare
+the fraction of primaries with a companion inside 10 au with Offner et al.
+(2023), Table 1. Each bin uses its reported multiplicity fraction and
+geometric central mass. The trial mixes the two full period distributions
+linearly in log primary mass from 1.25 to 17 solar masses. It assumes
+uniform mass ratios with approximate survey cuts. The POPKIN column
+instead integrates POPKIN's joint distribution over the separation cut.
+The script also reports conditional fractions among multiples, median
+inner separations, predictions averaged over the IMF with the fitted
+multiplicity law, and sensitivity to the inner-orbit model at both
+mass extremes. It checks the analytic q integrals by direct quadrature.
+
+Run `python validation/population/calibrate_low_q.py` for the new grid
+predictions. See [low-q calibration](../docs/low_q.md) for the optional
+VizieR input and the full fit and sensitivity checks.
+
+Run `python validation/population/check_low_q.py` to assess a flat
+continuation of the marginal mass-ratio density below 0.1. It reports
+the trial share of low-q systems and the shift in mean q at fixed
+multiplicity. It leaves the production laws unchanged.
+
+Run `python validation/population/compare_binary_yields.py --workers 10`
+for a seeded comparison of Galactic detached systems with both initial
+models at q = 0.1–1 and log10(P/day) = 0.15–5.5. The default four seeds and two combinations run eight POPBIN simulations
+in temporary directories. The script uses a 60,000-step capacity to
+accommodate long tracks and stops on any incomplete evolution.
+The WD_Be benchmark selects a white dwarf plus a nondegenerate companion
+of at least three solar masses without checking Be emission or rotation.
+DWD and DNS select detached double white dwarfs and double neutron stars.
+The effective sample size uses the squared sum of contributions divided
+by the sum of their squares, grouping matching rows by system first.
+Small effective samples require more realizations before interpreting ratios.
 
 Run `python validation/population/benchmark_popbin.py --workers 10 --repeats 3`
 to compare independent Python launches on the same seeded Galactic binary grid.
@@ -71,7 +115,7 @@ print(len(rows), rows["time"][-1], (rows["event"] == b"RLOF begin").sum())
 The track should reach 6000 Myr with one continuous transfer episode
 after collapse. Compare the saved `R2_div_RL2` with `1 - ecc` near first
 contact. The contact check and donor rate both use periastron.
-The regression in `tests/test_evolve/test_binary_orbits.py` checks the
+The regression in `tests/evolve/test_binary_orbits.py` checks the
 episode count, sign of the donor rate and pre-collapse mass inferred
 from the last net accretion rate and elapsed time.
 
@@ -93,7 +137,7 @@ the ages and masses across the refinement series.
 
 ### Common-envelope checks
 
-Run `python -m pytest -q tests/test_evolve/test_common_envelope.py`
+Run `python -m pytest -q tests/evolve/test_common_envelope.py`
 to exercise the binding-energy fits, the residual eccentricity rule,
 the merger mass equation and direct collisions. The test constructs
 one star of each type from 0 through 14 at two metallicities and
@@ -118,8 +162,8 @@ vector with a late-time extrapolation of the numerical trajectory.
 The maximum discrepancy includes the finite integration and extrapolation
 errors. This test assumes point masses and instantaneous ejection.
 
-The tests in `tests/test_evolve/test_supernova_orbits.py` cover the
+The tests in `tests/evolve/test_supernova_orbits.py` cover the
 zero-energy boundary, the impulse reference frame, simultaneous
 explosions and the transition from secular evolution to mass ejection.
-`tests/test_orbits/test_supernova_offsets.py` checks how these event
+`tests/orbits/test_supernova_offsets.py` checks how these event
 rows are used during Galactic orbit integration.

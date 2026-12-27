@@ -1,7 +1,5 @@
 """Single-star population synthesis driver."""
 
-import numpy as np
-
 from popkin.config import POPSINConfig
 from popkin.drivers._population import PopulationBatch, run_population
 from popkin.population.selection import search_popsin_source
@@ -32,21 +30,16 @@ def popsin_main(batch: PopulationBatch, index: int) -> TrackResult:
         dt, rate, num = birth.step_counts(data["time"], weight)
     except ValueError as exc:
         return outcome.fail(star, "birth_counts", exc)
+    present = None
     if num is not None:
         destroyed = data["type"] == "massless"
         rate[destroyed] = num[destroyed] = 0.
+        present = num > 0.
 
     matches = []
     for filename, target in batch.targets:
-        condition = search_popsin_source(data, target)
-        if num is not None:
-            eligible = num > 0
-            # An explicitly requested transient keeps its original timestamp
-            # even if the row carries no present-day count.
-            if events := target.get("events"):
-                eligible |= np.isin(data["event"], events)
-            condition &= eligible
-        if np.any(condition):
+        condition = search_popsin_source(data, target, present=present)
+        if condition.any():
             matches.append((filename, condition))
     if not matches:
         return outcome
@@ -58,7 +51,7 @@ def popsin_main(batch: PopulationBatch, index: int) -> TrackResult:
         result = birth.assemble(config, parts, columns, rate, num, index, "single", outcome)
     except OrbitIntegrationError as exc:
         return outcome.fail(star, "orbit", exc)
-    batch.publish(result, columns, matches, ("type",))
+    outcome.output_rows = batch.publish(result, columns, matches, ("type",))
     return outcome
 
 

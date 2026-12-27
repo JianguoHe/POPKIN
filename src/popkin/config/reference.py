@@ -90,6 +90,15 @@ class Parameter:
         args = []
         if mode is BSEConfig and self.name not in ("period", "sep"):
             args.append("period=1000.0")
+        if self.name == "imf_scheme" and value in ("kroupa1993", "weisz2015"):
+            mass_key = "m1_range" if mode is POPBINConfig else "m_range"
+            args.append(f"{mass_key}=(0.1, 100.0)")
+        if self.name == "binary_orbit_scheme" and value == "raghavan2010" and mode is POPBINConfig:
+            args.append("m1_range=(0.75, 1.25)")
+        if self.name == "binary_orbit_scheme" and value == "popkin2026" and mode is POPBINConfig:
+            args.append("binary_mass_ratio_scheme='popkin2026'")
+        if self.name == "binary_low_q_scheme" and value == "survey":
+            args.extend(["binary_mass_ratio_scheme='popkin2026'", "binary_orbit_scheme='popkin2026'"])
         args.extend(f"{k}={v!r}" for k, v in (meta["context"] or {}).items())
         args.append(assignment)
         return f"{mode.__name__}({', '.join(args)})"

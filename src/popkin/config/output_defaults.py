@@ -276,7 +276,7 @@ popbin_output_columns: dict[str, list[str]] = {
 #   and core masses of stars 1 and 2, respectively. They are not duplicated as
 #   prefixed SSE columns.
 #   With simplify_output enabled, the catalogue retains the initial row, rows
-#   where either component changes type, and rows containing a binary event.
+#   where either component changes type, and events on the binary or either star.
 
 # ==================================================================================================================
 #                                        Target objects for single population synthesis

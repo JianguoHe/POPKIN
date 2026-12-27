@@ -49,6 +49,15 @@ def test_top_level_and_nested_placement(capsys):
     assert "affects binary evolution only" in text
 
 
+def test_distribution_examples_match_the_primary_mass_range(capsys):
+    popkin.describe("raghavan2010")
+    assert "m1_range=(0.75, 1.25)" in capsys.readouterr().out
+    for scheme in ("kroupa1993", "weisz2015"):
+        for mode, key in [(POPSINConfig, "m_range"), (POPBINConfig, "m1_range")]:
+            popkin.describe(scheme, mode=mode)
+            assert f"{key}=(0.1, 100.0)" in capsys.readouterr().out
+
+
 def test_same_name_different_defaults(capsys):
     popkin.describe("n_grid")
     text = capsys.readouterr().out

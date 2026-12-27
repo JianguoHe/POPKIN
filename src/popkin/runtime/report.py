@@ -50,6 +50,7 @@ class RunReport:
 
     def start_batch(self, label, size, filenames=(), weight=None):
         self.counts = Counts()
+        self.expected_rows = dict.fromkeys(filenames, 0)
         self.batch = {
             "label": label, "total_systems": size,
             "outputs": {name: {"matched_systems": 0, "rows": 0} for name in filenames},
@@ -76,6 +77,8 @@ class RunReport:
             for name in result.matches:
                 self.batch["outputs"][name]["matched_systems"] += 1
         if result.failure is None:
+            for name, rows in zip(result.matches, result.output_rows, strict=True):
+                self.expected_rows[name] += rows
             counts.successful_evolutions += 1
             return
 
@@ -113,7 +116,18 @@ class RunReport:
                 path.rename(archive / path.name)
 
         self.metadata = dict(run_id=self.run_id, started_at=self.started.isoformat(), program=self.config.program)
-        write_json(self.logs / "run_config.json", {**self.metadata, "config": self.config, "software": software()})
+        snapshot = {**self.metadata, "config": self.config, "software": software()}
+        # Preserve constructor inputs, marking inherited but unused options.
+        inactive = []
+        if self.config.program == "popsin":
+            inactive.extend(["binary_orbit_scheme", "binary_ecc_scheme"])
+        if self.config.program == "popbin":
+            active, unused, bounds = self.config.orbit_window()
+            inactive.append(unused)
+            snapshot["config"] = {**vars(self.config), active: bounds}
+        if inactive:
+            snapshot["inactive_parameters"] = inactive
+        write_json(self.logs / "run_config.json", snapshot)
         write_json(self.logs / "run_summary.json", {**self.metadata, "status": "running"})
 
     def finish(self, error=None):

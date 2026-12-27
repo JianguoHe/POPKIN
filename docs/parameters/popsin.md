@@ -9,7 +9,7 @@ Single-star population with an IMF-weighted mass grid.
 Pass these shared keywords directly to `POPSINConfig(...)`. The class sets `program='popsin'` automatically.
 
 - From `RunConfig` — [`data_dir`](run.md#data_dir), [`evolution`](run.md#evolution), [`max_evolution_time`](run.md#max_evolution_time), [`max_evolution_steps`](run.md#max_evolution_steps), [`output_precision`](run.md#output_precision)
-- From `PopulationConfig` — [`environment`](population.md#environment), [`metallicity`](population.md#metallicity), [`parallel`](population.md#parallel), [`imf_scheme`](population.md#imf_scheme), [`binary_fraction`](population.md#binary_fraction), [`sampling_method`](population.md#sampling_method), [`sampling_seed`](population.md#sampling_seed), [`simplify_output`](population.md#simplify_output), [`output_format`](population.md#output_format), [`milky_way`](population.md#milky_way)
+- From `PopulationConfig` — [`imf_scheme`](population.md#imf_scheme), [`binary_fraction`](population.md#binary_fraction), [`binary_mass_ratio_scheme`](population.md#binary_mass_ratio_scheme), [`binary_orbit_scheme`](population.md#binary_orbit_scheme), [`binary_ecc_scheme`](population.md#binary_ecc_scheme), [`binary_low_q_scheme`](population.md#binary_low_q_scheme), [`environment`](population.md#environment), [`metallicity`](population.md#metallicity), [`parallel`](population.md#parallel), [`sampling_method`](population.md#sampling_method), [`sampling_seed`](population.md#sampling_seed), [`simplify_output`](population.md#simplify_output), [`output_format`](population.md#output_format), [`milky_way`](population.md#milky_way)
 
 Nested settings
 

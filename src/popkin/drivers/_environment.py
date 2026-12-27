@@ -24,6 +24,16 @@ class OrbitIntegrationError(RuntimeError):
     """A matched track could not be integrated in the Galactic potential."""
 
 
+def forward_steps(times):
+    """Equal times can record instantaneous events. A backward step corrupts counts."""
+    if not len(times):
+        raise ValueError("Empty population track")
+    dt = np.diff(times, append=times[-1])
+    if not np.isfinite(dt).all() or np.any(dt < 0.):
+        raise ValueError("Population track times must be finite and nondecreasing")
+    return dt
+
+
 @dataclass(frozen=True)
 class TrackBirth:
     """Initial conditions for one system, including the actual stellar fit Z."""
@@ -38,7 +48,7 @@ class TrackBirth:
 
     def step_counts(self, times, weight):
         if self.window is None:
-            return np.diff(times, append=times[-1]), None, None
+            return forward_steps(times), None, None
         from ._galactic_births import galactic_step_counts
 
         return galactic_step_counts(times, self.window, weight, self.system_count)

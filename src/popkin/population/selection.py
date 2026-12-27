@@ -11,7 +11,9 @@ from popkin.tracks import type_mapping
 
 @lru_cache(maxsize=128)
 def _filter_code(condition):
-    return compile(condition.strip(), "<target>", "eval")
+    tree = ast.parse(condition.strip(), mode="eval")
+    names = frozenset(node.id for node in ast.walk(tree) if isinstance(node, ast.Name))
+    return compile(tree, "<target>", "eval"), names
 
 
 def check_condition(label, condition, sample):
@@ -48,146 +50,65 @@ def check_condition(label, condition, sample):
         raise ValueError(f"{label} invalid filter {condition!r}: {exc}") from exc
 
 
-def search_star(
-        data: np.ndarray,
-        condition: str | None = None,
-        required_events: list[str] | None = None
-) -> np.ndarray:
-    """
-    Filter star data and return a boolean mask
+def search_star(data, condition=None, required_events=None):
+    """A condition selects rows. An event list requires any listed event on the track."""
+    if required_events and not np.isin(data["event"], required_events).any():
+        return np.zeros(len(data), dtype=bool)
+    if not condition:
+        return np.ones(len(data), dtype=bool)
 
-    Parameters:
-    -----------
-    data : np.ndarray
-        Star data
-    condition : str | None
-        Numerical filter condition, must return boolean values
-
-        Supported operations:
-        1. Comparison: <, >, <=, >=, ==, !=
-        2. Logical: &, |, ~
-        3. Direct boolean column: 'bound' or '~bound'
-
-        Examples:
-          - Comparison: "type == 'MS'"
-          - Range: "(mass >= 5) & (mass <= 8)"
-          - Boolean column: "bound" / "~bound"
-          - Combination: "bound & (ecc >= 0.1)"
-    required_events : List[str] | None
-        Required event list, succeeds if any event exists in the data
-
-    Returns:
-    --------
-    np.ndarray
-        Boolean mask array, length equals len(data)
-    """
-    # Check if any required event exists
-    if required_events and 'event' in data.dtype.names:
-        if not np.any(np.isin(data['event'], required_events)):
-            return np.zeros(len(data), dtype=bool)
-
-    # Execute numerical filter
-    if condition:
-        namespace = {name: data[name] for name in data.dtype.names}
-        mask = eval(_filter_code(condition), namespace)
-        # Validate that condition returns boolean values
-        if not isinstance(mask, np.ndarray) or mask.shape != (len(data),):
-            raise ValueError("condition must return one boolean per track row")
-        if mask.dtype != bool:
-            raise ValueError(
-                f"condition must return boolean values, but got {mask.dtype}\n"
-                f"  Your input: {condition}\n"
-                f"  Hint: Please use comparison operators (<, >, <=, >=, ==, !=, &, |, ~)\n"
-            )
-    else:
-        mask = np.ones(len(data), dtype=bool)
-
+    code, names = _filter_code(condition)
+    # Load only the columns used by this filter. Avoid constructing every
+    # column view for each role and target on a wide track.
+    fields = data.dtype.fields
+    namespace = {name: data[name] for name in names if name in fields}
+    mask = eval(code, namespace)
+    if not isinstance(mask, np.ndarray) or mask.shape != (len(data),):
+        raise ValueError("condition must return one boolean per track row")
+    if mask.dtype != bool:
+        raise ValueError(f"condition must return boolean values, got {mask.dtype} for {condition!r}")
     return mask
 
 
-def search_popsin_source(
-        star_data: np.ndarray,
-        target: dict,
-) -> np.ndarray:
-    """
-    Search single population synthesis targets with filtering.
-
-    Parameters:
-    -----------
-    star_data : np.ndarray
-        Star dataset
-    target : dict
-                Configuration dictionary for the target source
-
-    Returns:
-    --------
-    np.ndarray
-        Boolean mask for the stars that satisfy the condition.
-        Length equals len(star_data).
-    """
-    # Get filter condition
-    star_condition = target.get('star')
-
-    # Get event requirements
-    star_events = target.get('events')
-
-    # Search star
-    mask = search_star(star_data, star_condition, star_events)
-
-    return mask
+def search_popsin_source(star_data, target, *, present=None):
+    """An explicitly requested event remains eligible at its original time."""
+    events = target.get("events")
+    mask = search_star(star_data, target.get("star"), events)
+    if present is None:
+        return mask
+    eligible = present | np.isin(star_data["event"], events) if events else present
+    return mask & eligible
 
 
-def search_popbin_source(
-        star1_data: np.ndarray,
-        star2_data: np.ndarray,
-        binary_data: np.ndarray,
-        target: dict,
-) -> np.ndarray:
-    """
-    Search binary population synthesis targets with automatic role matching.
+def search_popbin_source(star1_data, star2_data, binary_data, target, *, present=None):
+    """Test both assignments of stellar conditions and events, retaining native column order."""
+    events = target.get("events") or {}
+    binary_events = events.get("binary")
+    binary = search_star(binary_data, target.get("binary"), binary_events)
+    if not binary.any():
+        return binary
 
-    Parameters:
-    -----------
-    star1_data : np.ndarray
-        Primary star dataset
-    star2_data : np.ndarray
-        Secondary star dataset
-    binary_data : np.ndarray
-        Binary system dataset
-    target : dict
-        Configuration dictionary for the target source
+    first, second = target.get("star1"), target.get("star2")
+    first_events, second_events = events.get("star1"), events.get("star2")
+    eligible = present
+    if present is not None and binary_events:
+        eligible = present | np.isin(binary_data["event"], binary_events)
+    if not (first or second or first_events or second_events):
+        return binary if eligible is None else binary & eligible
 
-    Returns:
-    --------
-    np.ndarray
-        Boolean mask for the binary systems that satisfy either combination.
-        Length equals len(binary_data).
-    """
-    # Get filter conditions
-    star1_condition = target.get('star1')
-    star2_condition = target.get('star2')
-    binary_condition = target.get('binary')
+    def assignment(primary, companion):
+        mask = binary
+        allowed = eligible
+        for data, condition, required in ((primary, first, first_events), (companion, second, second_events)):
+            if required:
+                occurred = np.isin(data["event"], required)
+                if not occurred.any():
+                    return np.zeros(len(binary), dtype=bool)
+                if allowed is not None:
+                    allowed = allowed | occurred
+            if condition:
+                # A boolean column such as "bound" may be a view into the track.
+                mask = mask & search_star(data, condition)
+        return mask if allowed is None else mask & allowed
 
-    # Get event requirements
-    events = target.get('events')
-    star1_events = events.get('star1') if events else None
-    star2_events = events.get('star2') if events else None
-    binary_events = events.get('binary') if events else None
-
-    # Search star1/star2
-    # Combination 1: star1_data uses star1 condition, star2_data uses star2 condition
-    mask_star1_1 = search_star(star1_data, star1_condition, star1_events)
-    mask_star2_2 = search_star(star2_data, star2_condition, star2_events)
-    # Combination 2: star1_data uses star2 condition, star2_data uses star1 condition
-    mask_star1_2 = search_star(star1_data, star2_condition, star2_events)
-    mask_star2_1 = search_star(star2_data, star1_condition, star1_events)
-
-    # Search binary systems
-    mask_binary = search_star(binary_data, binary_condition, binary_events)
-
-    # Combine masks for both combinations
-    mask_1 = mask_star1_1 & mask_star2_2
-    mask_2 = mask_star1_2 & mask_star2_1
-    mask = (mask_1 | mask_2) & mask_binary
-
-    return mask
+    return assignment(star1_data, star2_data) | assignment(star2_data, star1_data)

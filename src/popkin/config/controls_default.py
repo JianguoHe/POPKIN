@@ -509,6 +509,110 @@ def _merge_mw_table(name, baseline, overrides, *, replace_sequence=False, merge_
 class PopulationConfig(RunConfig):
     """Top-level options shared by both population synthesis modes."""
 
+    # Birth model shared by POPSIN and POPBIN.
+    imf_scheme: str = parameter(
+        default="kroupa2001", doc="Number-normalized mass distribution of single stars and binary primaries. "
+        "Keep m_range or m1_range within its support. A narrower selection retains its full-population weight.",
+        choices={
+            "kroupa2001": Choice(
+                "Kroupa (2001), Eq. 2. Use dN/dM proportional to M^−1.3 below 0.5 M_sun "
+                "and M^−2.3 above it. POPKIN normalizes the stellar part over 0.08–150 M_sun.",
+                doi="10.1046/j.1365-8711.2001.04022.x"),
+            "kroupa1993": Choice(
+                "Kroupa, Tout & Gilmore (1993) slopes −1.3, −2.2, −2.7 at breaks of 0.5 and 1 M_sun. "
+                "Set m_range or m1_range within 0.1–100 M_sun."),
+            "weisz2015": Choice(
+                "Weisz et al. (2015) measured a high-mass slope in young M31 clusters above 2 M_sun. "
+                "POPKIN uses −1.3, −2.3 and −2.45 in dN/dM with breaks at 0.5 and 1 M_sun. "
+                "Set m_range or m1_range within 0.08–100 M_sun."),
+        })
+    binary_fraction: str | float | Callable = parameter(
+        default="offner2023", doc="Fraction of systems with companions at each primary mass. Also accepts a "
+        "constant in [0, 1] or a function of scalar and array masses. The grid integrates this fraction with the IMF.",
+        choices={
+            "offner2023": Choice(
+                "POPKIN sigmoid fit to nine multiplicity fractions in Offner et al. (2023), Table 1. "
+                "Count each multiple, including triples, as one effective binary. The fit extrapolates "
+                "above 50 M_sun and does not measure the close-binary fraction."),
+            "haaften2013": Choice(
+                "Van Haaften et al. (2013), Eq. A.2. Use 0.5 + 0.25 log10(M1/M_sun) on "
+                "0.08–100 M_sun. POPKIN holds the fraction at one above 100 M_sun."),
+        }, ge=0, le=1)
+    binary_mass_ratio_scheme: str = parameter(
+        default="uniform", doc="Birth distribution of q = M2/M1. Use the same setting in POPSIN and POPBIN "
+        "to convert formed stellar mass to a common number of systems.",
+        choices={
+            "uniform": Choice(
+                "Constant density from the IMF minimum divided by M1 to 1. This is uniform in M2 at fixed M1."),
+            "sana2012": Choice(
+                "Galactic O-star fit, p(q) proportional to q^−0.1 from 0.1 to 1. POPKIN also requires "
+                "M2 at least the IMF minimum. Applying this law to other primaries is an extrapolation.",
+                doi="10.1126/science.1223344"),
+            "popkin2026": Choice(
+                "Mass-ratio marginal of the POPKIN joint model over its full period range. "
+                "The native law uses q >= 0.1 and the IMF mass floor. Combine low-mass fits from Offner et al. (2023) "
+                "with Moe & Di Stefano (2017) across 0.6–0.8 M_sun. Freeze the latter above 40 M_sun. "
+                "Use the same orbit model to recover the joint distribution.",
+                doi="10.3847/1538-4365/aa6fb6"),
+        })
+    binary_orbit_scheme: str = parameter(
+        default="sana2012", doc="POPBIN orbit model. POPSIN accepts this setting without using it. "
+        "Use log10_period_range for periods or sep_range for separation. If only the other "
+        "range is supplied, POPBIN reports it and uses the model default without converting the cut. "
+        "The popkin2026 law conditions the period on both masses. Other laws share one orbital grid.",
+        choices={
+            "sana2012": Choice(
+                "POPKIN extends the Galactic O-star period law p(x) proportional to x^−0.55, "
+                "x = log10(P/day), from x = 0.15–3.5 to 0.15–5.5. Longer periods and other "
+                "primary masses are extrapolations.", doi="10.1126/science.1223344"),
+            "raghavan2010": Choice(
+                "Solar-type field comparison (F6–K3, roughly 0.75–1.25 M_sun). The observed pairs "
+                "include orbits in higher multiples. Applying the fit at birth or to other masses "
+                "requires extra assumptions. The default window 0.15–5.5 contains 56.55% of the "
+                "full normal distribution in log10(P/day) with mean 5.03 and dispersion 2.28.",
+                doi="10.1088/0067-0049/190/1/1"),
+            "hurley2002": Choice(
+                "Hurley et al. (2002). Use a uniform density in log separation on 3–10000 R_sun. "
+                "Set sep_range in solar radii."),
+            "popkin2026": Choice(
+                "Conditional period at fixed M1 and q from the POPKIN joint model, log10(P/day) "
+                "from 0.15 to 8.0 with a mass-dependent inner-pair limit. Native mode requires q >= 0.1. "
+                "Set binary_low_q_scheme to survey to add a separate low-q period law.",
+                doi="10.3847/1538-4365/aa6fb6"),
+        })
+    binary_ecc_scheme: str = parameter(
+        default="zero", doc="POPBIN eccentricities. Draw one per binary without extra weight. "
+        "Only moe2017 depends on mass and period. POPSIN ignores this setting.",
+        choices={
+            "zero": Choice("Start all binaries on circular orbits (e = 0)."),
+            "uniform": Choice(
+                "Choose equally among ten discrete eccentricities from 0.0 through 0.9 in steps of 0.1."),
+            "thermal": Choice("Draw continuously with density p(e) = 2e for 0 ≤ e < 1."),
+            "sana2012": Choice(
+                "O-star marginal distribution p(e) proportional to e^−0.42 on 0–0.9, independent of period. "
+                "Short-period pairs may start in contact.", doi="10.1126/science.1223344"),
+            "moe2017": Choice(
+                "Moe & Di Stefano (2017) fit given primary mass and period. Circular at short periods. "
+                "The density tapers to zero above 80% of the eccentricity ceiling. Extrapolate the late-type "
+                "fit below 0.8 M_sun. For Hurley orbits compute the period from both masses and separation.",
+                doi="10.3847/1538-4365/aa6fb6"),
+        })
+
+    binary_low_q_scheme: str = parameter(
+        default="native", doc="Treatment of stellar companions below q = 0.1. Use the same choice "
+        "in POPSIN and POPBIN. The grid selection q_range is applied afterwards.",
+        choices={
+            "native": Choice("Use each law on its original support. Sana and POPKIN ratios start at 0.1."),
+            "survey": Choice(
+                "Experimental extension for sana2012 and popkin2026 down to the stellar mass floor. "
+                "Use a flat low-q branch with a separate frequency informed by A/F and B-star surveys. "
+                "With offner2023 preserve the high-q fraction above 1.6 M_sun and total multiplicity below "
+                "1.25 M_sun. Other binary fractions retain their specified total. Uniform q stays uniform. "
+                "POPKIN periods use a separate low-q fit. Other orbital laws retain their own periods. "
+                "Above 16 M_sun the prescription is an extrapolation. See docs/low_q.md."),
+        })
+
+    # Environment and sampling controls.
     environment: str | None = parameter(
         default="milky_way", doc="Formation environment and interpretation of population weights.",
         choices={
@@ -527,38 +631,16 @@ class PopulationConfig(RunConfig):
         "(Z_min, Z_max) interval for Galactic or cosmic births. None uses the environment defaults.",
         example=(0.002, 0.003), baseline=model.metallicity_range_for_pop)
     parallel: int = parameter(default=4, doc="Number of worker processes for population synthesis.", ge=1)
-    imf_scheme: str = parameter(
-        default="kroupa2002", doc="Initial mass function of single stars and binary primaries.",
-        choices={
-            "kroupa2002": Choice(
-                "Kroupa (2002). POPKIN uses a mass range of 0.08–150 M_sun and a high-mass exponent of "
-                "-2.3 above 1 M_sun."),
-            "kroupa1993": Choice(
-                "Kroupa et al. (1993). The mass range is 0.1–100 M_sun with a steeper high-mass exponent "
-                "of -2.7 above 1 M_sun."),
-            "weisz2015": Choice(
-                "Weisz et al. (2015). The M31-based fit spans 0.08–100 M_sun with a high-mass exponent of "
-                "-2.45 above 1 M_sun."),
-        })
-    binary_fraction: str | float | Callable = parameter(
-        default="offner2023", doc="Fraction of systems with companions. Also accepts a constant fraction or a function of primary mass.",
-        choices={
-            "offner2023": Choice(
-                "Use POPKIN’s sigmoid fit to the total multiplicity fractions in Offner et al. (2023), "
-                "Table 1. Treat systems with companions as binaries. The fit extrapolates above 50 M_sun."),
-            "haaften2013": Choice(
-                "Use the van Haaften et al. (2013) relation, 0.5 + 0.25 log10(M1/M_sun), clipped to the "
-                "interval [0, 1]."),
-        }, ge=0, le=1)
     sampling_method: str = parameter(
-        default="jitter", doc="Sample once per grid cell or use fixed grid coordinates.",
+        default="jitter", doc="Choose the representative point of each cell. Weights integrate the selected "
+        "system distribution over each cell, including any mass-ratio cut.",
         choices={
             "jitter": Choice(
-                "Draw a random coordinate within each cell while keeping its integrated probability. Set "
-                "sampling_seed for repeatable draws."),
+                "Draw from the model distribution conditional on each logarithmic cell. "
+                "Set sampling_seed for repeatable draws."),
             "grid": Choice(
-                "Use fixed coordinates. With more than one point, include both endpoints of the sampled "
-                "interval."),
+                "Use fixed logarithmic coordinates. With more than one point, include both endpoints "
+                "of the feasible interval. Skip cells with zero probability."),
         })
     sampling_seed: int | None = parameter(
         default=1,
@@ -581,6 +663,11 @@ class PopulationConfig(RunConfig):
     milky_way: MilkyWayConfig = parameter(
         default_factory=MilkyWayConfig,
         doc="Milky Way birth and orbit settings. Use MilkyWayConfig(...).", example=MilkyWayConfig())
+
+    @property
+    def uses_separation(self):
+        """Whether the native orbital coordinate is semi-major axis in solar radii."""
+        return self.binary_orbit_scheme == "hurley2002"
 
     def __post_init__(self):
         super().__post_init__()
@@ -619,46 +706,29 @@ class POPBINConfig(PopulationConfig):
     jit_enabled: bool = parameter(
         default=True, doc="Compile binary evolution with Numba before starting workers. "
         "Set False for a quick test on a small grid.")
+
+    # Grid resolution and catalogue selection windows.
     n_grid: int = parameter(
-        default=50, doc="Number of grid cells per primary-mass and orbital axis, and maximum companion grid size.",
+        default=50, doc="Cells per primary and orbital axis, and maximum companion cells per primary. "
+        "The experimental survey extension grids each side of q = 0.1 separately.",
         ge=1, example=5)
     m1_range: tuple[float, float] = parameter(
         default=(0.1, 150.0), doc="Initial primary mass interval.", unit="M_sun")
-    m2_range: tuple[float, float] = parameter(
-        default=(0.1, 150.0), doc="Initial secondary mass interval.", unit="M_sun")
-    log10_period_range: tuple[float, float] = parameter(
-        default=(model.log10_P_min, model.log10_P_max), doc="Log orbital-period sampling interval for sana2012.",
-        unit="log10(P/day)")
-    sep_range: tuple[float, float] = parameter(
-        default=(model.sep_min, model.sep_max), doc="Semi-major axis sampling interval for hurley2002.",
-        unit="R_sun", context={"binary_orbit_scheme": "hurley2002"})
-    binary_mass_ratio_scheme: str = parameter(
-        default="uniform", doc="Initial companion-to-primary mass ratio distribution.",
-        choices={
-            "uniform": Choice(
-                "Use a constant density in q = M2/M1. At fixed M1 the companion mass is uniform from the "
-                "IMF minimum up to M1, restricted by m2_range."),
-        })
-    binary_orbit_scheme: str = parameter(
-        default="sana2012", doc="Sample orbital period (sana2012) or semi-major axis (hurley2002).",
-        choices={
-            "sana2012": Choice(
-                "Sana et al. (2012). Weight log10(P/day) with a power law of exponent −0.55. Set the "
-                "sampling interval with log10_period_range."),
-            "hurley2002": Choice(
-                "Hurley et al. (2002). Use a uniform density in log separation. Set sep_range in solar "
-                "radii."),
-        })
-    binary_ecc_scheme: str = parameter(
-        default="zero", doc="Initial binary eccentricity distribution.",
-        choices={
-            "zero": Choice("Start all binaries on circular orbits (e = 0)."),
-            "uniform": Choice(
-                "Choose equally among ten discrete eccentricities from 0.0 through 0.9 in steps of 0.1."),
-            "thermal": Choice(
-                "Draw a continuous eccentricity with density p(e) = 2e for 0 ≤ e < 1, favouring more "
-                "eccentric orbits."),
-        })
+    q_range: tuple[float, float] = parameter(
+        default=(0.0, 1.0), doc="Initial mass ratio q = M2/M1. Require 0 <= lower < upper <= 1. "
+        "Intersect with the minimum stellar mass and model limits. With native low-q settings, Sana and POPKIN "
+        "mass ratios and POPKIN periods start at q = 0.1. Retain the selected probability.",
+        example=(0.2, 0.8))
+    log10_period_range: tuple[float, float] | None = parameter(
+        default=None, doc=f"None uses {model.default_log10_period_range} for sana2012 and raghavan2010 "
+        f"or {model.popkin2026_log10_period_range} for popkin2026. A narrower window retains the selected "
+        "probability. Ignored by hurley2002.",
+        unit="log10(P/day)", example=model.default_log10_period_range)
+    sep_range: tuple[float, float] | None = parameter(
+        default=None, doc=f"Semi-major axis window for hurley2002. None uses {model.default_sep_range}. "
+        "Ignored by period models.",
+        unit="R_sun", example=model.default_sep_range, context={"binary_orbit_scheme": "hurley2002"})
+
     targets: list[dict] = parameter(
         default=output.target_popbin,
         doc="Binary selections with a filename and optional star1, star2, binary and events filters. "
@@ -672,7 +742,17 @@ class POPBINConfig(PopulationConfig):
         default={}, doc="LEGWORK detector settings. Duration is in years and arm length in metres.",
         baseline=model.gw_snr_parameters, context={"enable_gw_snr": True}, example={"t_obs_yr": 6.0})
 
+    def orbit_window(self):
+        """Return the active field, inactive field and effective bounds in config units."""
+        if self.uses_separation:
+            return "sep_range", "log10_period_range", self.sep_range or model.default_sep_range
+        default = (model.popkin2026_log10_period_range if self.binary_orbit_scheme == "popkin2026"
+                   else model.default_log10_period_range)
+        return "log10_period_range", "sep_range", self.log10_period_range or default
+
     def __post_init__(self):
         super().__post_init__()
+        if not 0. <= self.q_range[0] < self.q_range[1] <= 1.:
+            raise ValueError("q_range must satisfy 0 <= lower < upper <= 1")
         if self.enable_gw_snr and self.environment != "milky_way":
             raise ValueError("GW SNR requires environment='milky_way'")

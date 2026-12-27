@@ -550,6 +550,77 @@ matches the requested endpoint after the same unit conversion.
 
 ## Population synthesis
 
+### From configuration to samples
+
+1. `PopulationConfig` declares the birth model and validates the selected
+   laws. POPSIN and POPBIN inherit those fields. Each concrete program
+   supplies its own resolution, cuts and output selection.
+2. `StellarPopulationModel(config)` constructs the IMF once. It computes
+   the fractions of single and multiple systems and the formed mass per
+   system. The driver passes its validated config directly to the model.
+3. `model.binary` is a `BinarySampler` that uses the same config and IMF.
+   It supplies the companion mean, companion selection probability and the
+   [stepwise sampling methods](binary_initial_conditions.md#sampling-one-primary).
+   Choose `sample_separations()` for Hurley and `sample_periods()` for
+   Sana, Raghavan and POPKIN. Each system has a single orbital weight.
+   There is no second set of binary scheme declarations.
+4. The model's `create_single_star_parameter_space()` and
+   `create_binary_star_parameter_space()` build complete catalogues of
+   initial conditions. On a matching program config they inherit its
+   bounds, seed, sampling method and grid resolution. Explicit method
+   arguments take precedence. Both paths use a fresh generator for each
+   full grid. The stepwise sampler advances its own stream across calls.
+
+Within `population/`, `stellarpop.py` owns population fractions, the mass
+budget and the reserved triple settings. `binary.py` exposes the stepwise
+sampler. `distributions.py` groups the individual mass-ratio, orbital and
+eccentricity laws. `popkin2026.py` holds the joint density and its
+conditionals. `low_q.py` isolates the [experimental extension](low_q.md).
+`sampling.py` integrates cells and `parameter_space.py` assembles grids.
+
+### Grid probabilities
+
+The primary IMF `phi(M)` integrates to one by number over its support.
+The default `kroupa2001` uses the stellar slopes of Kroupa (2001),
+Eq. 2, as a system-primary law. The two segments join continuously at
+0.5 solar masses. The slopes above and below 1 solar mass coincide
+within the upper segment. The `kroupa1993` and `weisz2015` models
+have an additional break at 1 solar mass.
+A custom support on `InitialMassFunction` changes the normalization.
+The run's mass ranges only select a portion of that distribution.
+
+At primary mass `M`, let `m0` be the minimum stellar mass. For a density
+proportional to `q^(k-1)`, use `(k, q_min) = (1, 0)` for uniform mass
+ratios and `(0.9, 0.1)` for Sana. The parent lower bound is
+`r = max(m0/M, q_min)`. Intersect the requested q interval with
+`[r, 1]` and the orbital support to get `[L, U]`. For analytic orbits,
+the fraction passing the mass-ratio cut is
+`C(M) = max(0, U^k - L^k) / (1 - r^k)`. At `M = m0` the only possible
+companion has q = 1. POPKIN mass ratios use the corresponding integral
+of the full joint density over all model periods.
+
+For POPKIN periods the primary weight integrates the ratio law times
+the conditional period acceptance over the selected q interval. The
+conditional q and period weights within each parent then sum to one.
+For analytic orbits the shared orbital grid carries the period or
+semi-major axis cut. In both paths the primary weight also includes
+the IMF and the binary fraction. See [the full calculation](binary_initial_conditions.md#integration-and-normalization).
+
+The mean mass used to convert formed stellar mass into numbers of
+systems covers the full IMF and, in the absence of triples, equals
+`integral phi(M) [M + f_binary(M) E(M2|M)] dM`. With the parent floor `r`, the
+analytic companion mean is `M k/(k+1) (1-r^(k+1))/(1-r^k)`, approaching `M` at
+`r = 1`. It reduces to `(M + m0) / 2` for uniform mass ratios. The two
+population drivers share this normalization. Selected grid weights
+are applied once when computing rates and counts.
+
+Eccentricity adds no weight factor. Four laws use only the shape
+of the orbit array. The [Moe & Di Stefano fit](binary_initial_conditions.md#eccentricity)
+uses primary mass and period. For Hurley orbits this step derives the
+period from both masses and the sampled semi-major axis.
+
+### Execution
+
 1. Preflight checks columns, target expressions, required packages and the
    metallicity plan. It builds a weighted initial grid with
    `StellarPopulationModel`. The last column contains the initial probability
@@ -566,13 +637,15 @@ matches the requested endpoint after the same unit conversion.
    requested transients. POPBIN matches both component assignments and can
    compute gravitational-wave signal-to-noise ratios.
 5. Matched tracks receive their metadata and optional orbit history.
-   Simplified catalogues keep the initial state, type transitions, event
-   rows and each target's own matches. Full catalogues keep complete tracks.
+   Simplified catalogues keep the initial state, type transitions, system
+   and stellar events, and each target's own matches. Full catalogues keep complete tracks.
 6. Each task returns a small `TrackResult` to the parent. The parent counts
    outcomes, looks up initial conditions for failures and writes the failure
    CSV. The stellar integration loop has no logging or coordination work.
 7. Workers finish flushing their queues before writers stop. The output
    manager merges batches only after a successful pool and writer shutdown.
+   The parent checks each target's merged row count against the sum reported
+   by workers before publishing the catalogues for that metallicity.
    File row order can vary across parallel runs. Group by system index
    while preserving the order of rows within each track for comparisons.
 
@@ -616,7 +689,7 @@ from the repository root in the editable POPKIN environment.
 ```bash
 python -m scripts.generate_parameters
 python -m scripts.generate_parameters --check
-python -m pytest -q tests/test_drivers/test_parameters.py
+python -m pytest -q tests/drivers/test_parameters.py
 ```
 
 The generator writes Markdown pages and a standalone HTML search page.

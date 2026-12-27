@@ -82,7 +82,7 @@ black hole manuscript has its own figure copies. Keep both the code and PDFs.
   `*_Results.md` notes. Their intermediate catalogs go under `qdf_results/`,
   which is ignored by Git. Keep those catalogs out of the package.
 
-Calibration scripts and `*_Results.md` notes in this directory record research and reproducibility work; they are not package-runtime modules or automatically discovered tests. Only the figure scripts and their direct dependencies listed above are needed to regenerate the paper figures. The three modules in [the galaxy test directory](../../tests/test_galaxies/) provide the automated Milky Way regression checks.
+Calibration scripts and `*_Results.md` notes in this directory record research and reproducibility work; they are not package-runtime modules or automatically discovered tests. Only the figure scripts and their direct dependencies listed above are needed to regenerate the paper figures. The three modules in [the galaxy test directory](../../tests/galaxies/) provide the automated Milky Way regression checks.
 
 ## Regression tests
 

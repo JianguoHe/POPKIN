@@ -21,11 +21,11 @@ metallicity_range_for_pop: dict[str | None, float | tuple[float, float] | list[f
 population_evolution_Z_min: float = 0.0001
 population_evolution_Z_max: float = 0.03
 
-# Distribution support used directly by the parameter-space builders.
-# These limits define the full orbital distributions used to normalize weights.
-# To select a sampling window, set log10_period_range or sep_range on POPBINConfig.
+# The period window defines the extended Sana support. For Raghavan it
+# selects a subset of the full Gaussian. Use sep_range for Hurley.
 
-# Sana2012 period distribution
+# Sana et al. (2012) slope, extended to the upper limit used by
+# de Mink & Belczynski (2015), who used a slightly different slope.
 # Minimum log10(P / day)
 log10_P_min: float = 0.15
 
@@ -35,12 +35,23 @@ log10_P_max: float = 5.5
 # Power-law index for orbital period distribution in log space
 log10_P_index: float = -0.55
 
+# Raghavan et al. (2010) solar-type field companions, log10(P/day).
+raghavan_log10_period_mean: float = 5.03
+raghavan_log10_period_sigma: float = 2.28
+
+# Full period support of the effective inner-binary model, log10(P/day).
+popkin2026_log10_period_range: tuple[float, float] = (0.15, 8.0)
+
 # Hurley2002 separation distribution
 # Minimum orbital semi-major axis [unit: R_sun]
 sep_min: float = 3.0
 
 # Maximum orbital semi-major axis [unit: R_sun]
 sep_max: float = 10000.0
+
+# Catalogue windows when the corresponding POPBIN control is omitted.
+default_log10_period_range = (log10_P_min, log10_P_max)
+default_sep_range = (sep_min, sep_max)
 
 # Adopted Milky Way age [unit: Gyr].
 # The Milky Way birth model supports stellar ages from 0 to 13 Gyr.
