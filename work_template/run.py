@@ -90,7 +90,7 @@ def make_config(mode):
             targets=[{"filename": "BH", "star": "type == 'BH'"}],
             output_format="parquet",
             output_columns=[
-                "index", "time", "type", "mass", "M_core", "R", "L",
+                "index", "time", "type", "mass", "M_core", "R", "L", "spin", "spin_ratio",
                 "event", "weight", "dt", "Z", "v_kick_x", "v_kick_y", "v_kick_z",
             ],
         )
@@ -128,7 +128,7 @@ def make_config(mode):
                     "v1_offset_x", "v1_offset_y", "v1_offset_z", "v2_offset_x", "v2_offset_y", "v2_offset_z",
                     "v1_kick_x", "v1_kick_y", "v1_kick_z", "v2_kick_x", "v2_kick_y", "v2_kick_z",
                 ],
-                "star1": [],  # Add e.g. ["R", "L"] for the first component.
+                "star1": [],  # Add e.g. ["R", "L", "spin", "spin_ratio"] for the first component.
                 "star2": [],
             },
         )

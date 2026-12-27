@@ -4,7 +4,7 @@ from popkin.runtime.jit import conditional_jitclass, jit_enabled
 from popkin.tracks import struct_dtype_binary, struct_dtype_single
 from popkin.constants import day_per_year, sep_to_period, period_to_sep
 from popkin.stars.single_star import SingleStar
-from popkin.stars.mt_stability import MT_stability_MS
+from popkin.stars.mt_stability import stable_ms_transfer
 from popkin.stars.sn_binary import post_supernova_orbit
 from popkin.config import RunConfig
 from popkin.stars._parameters import (
@@ -15,6 +15,39 @@ from popkin.stars._parameters import (
     wd_nova_retention_fraction, wd_supercritical_accretion_model, max_wd_mass_stable_mt_to_ns_bh,
 )
 
+
+# Maximum change of 1 - e in one secular step, relative to its current value.
+_ECCENTRICITY_STEP_FRACTION = 0.02
+_EVENT_STEP_YR = 1.e-6
+_TRANSFER_MASS_FRACTION = 0.005
+_ENVELOPE_LOSS_FRACTION = 0.1
+_HG_TRANSFER_FRACTION = 0.005
+_ENVELOPE_SEED_MASS = 0.001
+_HE_WD_IA_MASS = 0.7
+_CO_WD_HE_GAIN = 0.15
+
+# Hurley et al. (2002), Table 2. One symmetric lookup for all systems.
+_MERGER_TYPE = np.array([
+    [1, 1, 2, 3, 4, 5, 6, 4, 6, 6, 3, 6, 6],
+    [1, 1, 2, 3, 4, 5, 6, 4, 6, 6, 3, 6, 6],
+    [2, 2, 3, 3, 4, 4, 5, 4, 4, 4, 3, 5, 5],
+    [3, 3, 3, 3, 4, 4, 5, 4, 4, 4, 3, 5, 5],
+    [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],
+    [5, 5, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],
+    [6, 6, 5, 5, 4, 4, 6, 4, 6, 6, 5, 6, 6],
+    [4, 4, 4, 4, 4, 4, 4, 7, 8, 9, 7, 9, 9],
+    [6, 6, 4, 4, 4, 4, 6, 8, 8, 9, 7, 9, 9],
+    [6, 6, 4, 4, 4, 4, 6, 9, 9, 9, 7, 9, 9],
+    [3, 3, 3, 3, 4, 4, 5, 7, 7, 7, 15, 9, 9],
+    [6, 6, 5, 5, 4, 4, 6, 9, 9, 9, 9, 11, 12],
+    [6, 6, 5, 5, 4, 4, 6, 9, 9, 9, 9, 12, 12],
+], dtype=np.int64)
+
+# Turning points of the normalized Sciarini torque for x = spin / omega > 1.
+# With u = 1/(2x-2), the derivative vanishes at |1-u|/(1+u) = 49^(-3/5).
+_TIDE_ROOT_RATIO = 49. ** (-3. / 5.)
+_TIDE_MIN_X = 1. + 0.5 * (1. - _TIDE_ROOT_RATIO) / (1. + _TIDE_ROOT_RATIO)
+_TIDE_MAX_X = 1. + 0.5 * (1. + _TIDE_ROOT_RATIO) / (1. - _TIDE_ROOT_RATIO)
 
 # Return the single-star class type (or class object) based on jitclass usage.
 def get_star_instance_type():
@@ -49,8 +82,8 @@ spec = [
     ('edot_tide', float64),                  # rate of change of orbital eccentricity due to tides
     ('event', types.string),                 # event that occurs during the evolution of the star, including CE, RLOF begin, RLOF end, merge, disrupt, or None
     ('state', types.string),                 # current state ['detached', 'semidetached', 'contact', 'disrupted']
-    ('ktype', int64[:, :]),                  # stellar types of post-collision merger products
     ('time', float64),                       # evolutionary time [unit: yr]
+    ('_clock_residual', float64),            # unresolved time during compact inspiral [yr]
     ('step', int64),                         # current iteration number
     ('max_evolution_time_myr', float64),
     ('max_evolution_steps', int64),
@@ -64,6 +97,12 @@ spec = [
 
 @conditional_jitclass(spec)
 class BinaryStar:
+    """Evolve two stars with a shared clock in years and separation in solar radii.
+
+    Period input and saved periods use days. Internally period is in years.
+    The Eggleton radii R_rl refer to the semi-major axis. Transfer and first
+    contact use the smaller Roche lobes at periastron.
+    """
     def __init__(self, star1, star2, ecc=0, sep=0, period=0, index=0,
                  max_evolution_time_myr=RunConfig.max_evolution_time,
                  max_evolution_steps=RunConfig.max_evolution_steps):
@@ -71,6 +110,10 @@ class BinaryStar:
             raise ValueError('max_evolution_time_myr must be finite and positive')
         if max_evolution_steps < 1:
             raise ValueError('max_evolution_steps must be positive')
+        if not 0. <= ecc < 1.:
+            raise ValueError('A bound binary requires 0 <= ecc < 1')
+        if star1.mass <= 0. or star2.mass <= 0.:
+            raise ValueError('A bound binary requires two positive stellar masses')
         self.star1 = star1
         self.star2 = star2
         self.max_evolution_time_myr = max_evolution_time_myr
@@ -81,6 +124,8 @@ class BinaryStar:
             star.max_evolution_steps = max_evolution_steps
             if len(star.data) < max_evolution_steps:
                 star.data = np.zeros(max_evolution_steps, dtype=struct_dtype_single)
+            elif len(star.data) > max_evolution_steps:
+                star.data = star.data[:max_evolution_steps]
         self.totalmass = star1.mass + star2.mass
         self.Z = star1.Z
         self.ecc = ecc
@@ -99,10 +144,9 @@ class BinaryStar:
         self.edot_gr = 0.
         self.event = 'None'
         self.state = 'detached'
-        self.q1 = star1.mass / star2.mass
-        self.q2 = star2.mass / star1.mass
         self.cal_radius_rochelobe()
         self.time = 0.
+        self._clock_residual = 0.
         self.step = 0
         self.data = np.zeros(max_evolution_steps, dtype=struct_dtype_binary)
         self.v_offset = np.full(3, np.nan)
@@ -110,7 +154,6 @@ class BinaryStar:
         self.v2_offset = np.full(3, np.nan)
         self.index = index
         self._set_spin()
-        self._set_ktype()
         np.random.seed(index)               # set random seed
 
     # ------------------------------------------------------------------------------------------------------------------
@@ -119,206 +162,196 @@ class BinaryStar:
     def evolve(self):
         end_time = self.max_evolution_time_myr * 1e6  # yr
         while self.step < self.max_evolution_steps:
-            # Check whether the binary has been disrupted; if so, evolve the two stars as single stars.
-            # 检查双星是否瓦解, 瓦解则进入单星演化
             if self.state == 'disrupted':
-                if self.time < end_time:
-                    self.evolve_disrupted_system()
-                    continue
-                else:
-                    self.finish()
+                if self.evolve_disrupted_system():
                     break
-            
-            # Update stellar mass, spin, surface temperature, thermal timescale, nuclear timescale, and other properties.
-            # 更新恒星质量/自旋/表面温度/热力学时标/核时标, 以及各种参数
+                continue
+
+            # Stellar evolution supplies the new masses and any natal kicks.
             self.star1.update()
             self.star2.update()
+            if self.state == 'semidetached' and self.step > 0:
+                self._check_helium_ignition()
 
-            # Ia and PISN leave no remnant, so the binary orbit disappears.
-            if self.star1.event in ('Ia', 'PISN') or self.star2.event in ('Ia', 'PISN'):
-                self.process_massless_SN()
-                continue
-
-            # Update orbital angular momentum, eccentricity, semi-major axis, period, and angular frequency.
-            # 更新轨道角动量/偏心率/半长轴/周期/角频率
             self.update()
-
-            # Check whether the binary is disrupted by a supernova; if so, evolve it as a disrupted system.
-            # 检查双星系统是否因为SN瓦解, 符合则进入瓦解系统演化
             if self.state == 'disrupted':
                 continue
-
-            # If a supernova occurs but the binary remains bound.
-            # 若发生超新星爆炸, 同时双星系统没有瓦解
-            if self.star1.event in ('AIC', 'ECSN', 'CCSN', 'PPISN') or self.star2.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
-                # If mass transfer was still occurring before the supernova.
-                # 如果超新星爆炸前仍在向伴星转移物质
+            if self.star1.event != 'None' or self.star2.event != 'None':
                 if self.state == 'semidetached':
                     self.state = 'detached'
                     self.event = 'RLOF end'
-                self.save()
-                self.reset()
-                self.update_time(use_min_timestep=True)
-                self.update_step()
+                self._save_bound_event()
                 continue
 
-            # Reset variables.
-            # 重置变量
             self.reset()
-
-            # Include magnetic braking in the binary, reducing stellar spin angular momentum.
-            # 考虑双星的磁制动影响（自旋角动量的减少）
             self.star1.magnetic_braking()
             self.star2.magnetic_braking()
-
-            # Include stellar-wind effects: mass, spin angular momentum, and orbital angular momentum loss/gain.
-            # 考虑星风的影响（质量/自旋角动量/轨道角动量的减少/增加）
             self.stellar_wind()
-
-            # Include gravitational-wave radiation, reducing orbital angular momentum.
-            # 考虑引力波辐射的影响(轨道角动量的减少)
             self.GW_radiation()
 
-            # Include tidal circularization, orbital shrinkage, and spin evolution.
-            # 考虑潮汐的圆化、轨道收缩和自旋
-            self.tide_effect()
+            # Only interactions and final rows can be saved before a trial
+            # step is known. Detached steps evaluate tides in the limiter.
+            if (self.time >= end_time or self._periastron_filling(self.star1) >= 1.
+                    or self._periastron_filling(self.star2) >= 1.):
+                self.tide_effect()
+                self.refresh()
+                self.check_overfill()
 
-            # Refresh variables: total orbital-angular-momentum/eccentricity derivatives and 
-            # total stellar mass/spin-angular-momentum derivatives.
-            # 刷新变量(总的轨道角动量/偏心率变化率、总的恒星质量/自旋角动量变化率)
-            self.refresh()
-
-            # Check for Roche-lobe overflow.
-            # 检查洛希瓣渗溢情况
-            self.check_overfill()
-
-            # A Type Ia SN occurs when a He WD accretes helium-rich material up to 0.7 Msun,
-            # or when a CO WD accretes more than 0.15 Msun of helium-rich material.
-            # 当氦白矮星吸积富氦物质达到0.7M_sun、碳氧白矮星吸积超过0.15M_sun富氦物质，都会发生Ia SN
+            # A merger or an explosion during CE can already have saved
+            # the disrupted state. Do not process a second explosion here.
+            if self.state == 'disrupted':
+                continue
             if self.star1.event in ('Ia', 'PISN') or self.star2.event in ('Ia', 'PISN'):
                 self.process_massless_SN()
                 continue
-            
-            # If CE evolution leads to a merger because orbital energy cannot eject the envelope,
-            # or if a post-CE supernova disrupts the binary, evolve the system as disrupted.
-            # 若发生公共包层演化且轨道能不足以驱散公共包层导致并合, 或公共包层后发生超新星爆炸导致双星瓦解, 都进入瓦解系统演化
-            if self.state == 'disrupted':
-                continue
-            
-            # If CE evolution occurs and the binary survives without supernova disruption.
-            # 若发生公共包层演化且成功存活, 同时没有被超新星瓦解
             if self.event == 'CE':
                 self.event = 'None'
-                self.save()
-                self.reset()
-                self.update_time(use_min_timestep=True)
-                self.update_step()
+                self._save_bound_event()
                 continue
-            
-            # Determine the next timestep for each star from its current evolutionary phase (yr).
-            # 通过两颗恒星的当前阶段确定各自下一步的步长(yr)
+
             self.star1.timestep()
             self.star2.timestep()
-            self.star1.limit_mass_radius_change()
-            self.star2.limit_mass_radius_change()
-
-            # Semidetached binary.
-            # 半接双星
-            if self.state == 'semidetached':
-                # The binary fills its Roche lobe already at ZAMS and undergoes stable mass transfer
-                # (almost all such systems merge; a few outside the fitting range may not),
-                # or it fills its Roche lobe for the first time after evolution.
-                # ZAMS时就充满洛希瓣(基本都会并合, 少数拟合范围外的情况不会)且发生稳定物质转移
-                # 或者演化后第一次充满洛希瓣
-                if self.step == 0 or (self.step > 0 and self.data[self.step - 1]['state'] == b'detached'):
-                    self.event = 'RLOF begin'
-                    self.dt = self.dt * 0.001 if self.dt != 0 else 1
-                    self.dt = min(self.dt, self.star1.dt, self.star2.dt)
-                # During RLOF after the first contact, double the timestep while limiting the mass change
-                # of the binary to less than 0.5% within one step.
-                # 发生RLOF, 非第一次充满洛希瓣, 步长倍增, 同时限制双星在一个步长内质量变化不超过0.5%
-                if self.step > 0 and self.data[self.step - 1]['state'] == b'semidetached':
-                    self.star1.dt = min(self.star1.dt,
-                                        0.005 * self.star1.mass / abs(self.star1.mdot_mt + self.star1.mdot_wind))
-                    self.star2.dt = min(self.star2.dt,
-                                        0.005 * self.star2.mass / abs(self.star2.mdot_mt + self.star2.mdot_wind))
-                    self.dt = min(2 * self.dt, self.star1.dt, self.star2.dt)
-                self.dt = min(self.dt, self.star1.dt, self.star2.dt)
-                # A GW-driven orbit can shrink much faster than either star
-                # changes mass. Limit the loss from radiation alone to 0.2%.
-                gw_loss = -self.jdot_gr
-                if gw_loss > 0.0:
-                    self.dt = min(self.dt, 0.002 * self.jorb / gw_loss)
-            # Detached binary.
-            # 分离双星
-            else:
-                if self.step > 0 and self.data[self.step - 1]['state'] == b'semidetached':
-                    self.event = 'RLOF end'
-                # Limit orbital-angular-momentum change to less than 0.2%, and determine the next timestep
-                # together with the two stellar evolutionary timesteps.
-                # 限制轨道角动量变化(<0.2%), 同时根据另外两颗恒星的演化步长确定下一步步长
-                self.jdot = self.jdot_wind + self.jdot_gr + self.jdot_tide + self.jdot_mt
-                self.dt = min(0.002 * self.jorb / abs(self.jdot), self.star1.dt, self.star2.dt)
-                # For stars close to Roche-lobe filling, keep the next overfilling factor below 1.002.
-                # 对于快充满洛希瓣的恒星, 要控制下一次充满程度到1.002以内, 我暂时没想到更好的办法, 回溯数据太麻烦, 只能在这里控制一下步长
-                star1_R_to_RL = self.star1.R_mt / self.star1.R_rl
-                star2_R_to_RL = self.star2.R_mt / self.star2.R_rl
-                if star1_R_to_RL > 0.9 and star1_R_to_RL >= star2_R_to_RL:
-                    need_R_rl = 1 - star1_R_to_RL
-                    delta_R_rl = star1_R_to_RL - self.data[self.step - 1]['R1_div_RL1']
-                    if delta_R_rl > 0:
-                        self.dt = self.dt * min(1, need_R_rl / delta_R_rl)
-                elif star2_R_to_RL > 0.9 and star2_R_to_RL >= star1_R_to_RL:
-                    need_R_rl = 1 - star2_R_to_RL
-                    delta_R_rl = star2_R_to_RL - self.data[self.step - 1]['R2_div_RL2']
-                    if delta_R_rl > 0:
-                        self.dt = self.dt * min(1, need_R_rl / delta_R_rl)
-
-            # Do not exceed the maximum evolution time.
-            # 不超过最长演化时间
-            if self.time < end_time:
-                self.limit_timestep()
-            # If the maximum evolution time has been reached, finish the evolution.
-            # 如果达到最长演化时间, 结束演化
-            else:
+            self._propose_binary_step()
+            if self.time >= end_time:
                 self.finish()
                 break
-            
-            # Readjust the spin-change rate caused by tidal synchronization to avoid excessive transfer
-            # between spin and orbital angular momentum.
-            # 重新调整潮汐同步导致的恒星自旋变化率，防止自旋/轨道角动量之间的过度转移
-            self.tide_effect(adjustment=True)
-
-            # Refresh variables again: total orbital-angular-momentum/eccentricity derivatives
-            # and total stellar mass/spin-angular-momentum derivatives.
-            # 再次刷新变量(总的轨道角动量/偏心率变化率、总的恒星质量/自旋角动量变化率)
-            self.refresh()
-
-            # Check the net loss only after limiting tidal synchronization;
-            # the raw tidal torque can overestimate the loss in a long step.
-            # Recompute the torque whenever the proposed step is shortened.
-            if self.state == 'semidetached':
-                while -self.jdot * self.dt > 0.02 * self.jorb:
-                    self.dt *= 0.5
-                    self.tide_effect(adjustment=True)
-                    self.refresh()
-
-            # Save the current binary properties.
-            # 保存双星的当前属性
+            self.limit_timestep()
+            self._limit_orbital_change()
             self.save()
-
-            # Update the evolution time and stellar ages for the next step.
-            # 更新下一步的演化时间和恒星年龄
             self.update_time()
-
-            # Update the iteration counter.
-            # 更新迭代次数
             self.update_step()
+
+    def _save_bound_event(self):
+        """Move past a surviving CE or SN without carrying its impulses forward."""
+        self.save()
+        self.reset()
+        self.update_time(use_min_timestep=True)
+        self.update_step()
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                        Update evolution time and stellar ages.
     #                                                  更新演化时间和恒星年龄
     # ------------------------------------------------------------------------------------------------------------------
+    def _propose_binary_step(self):
+        """Combine stellar steps with contact prediction and transfer limits."""
+        stellar_step = min(self.star1.dt, self.star2.dt)
+        if self.state == 'semidetached':
+            if self.step == 0 or self.data[self.step - 1]['state'] != b'semidetached':
+                self.event = 'RLOF begin'
+                # A post-SN step may already be at the clock resolution.
+                self.dt = max(_EVENT_STEP_YR, self.dt * 0.001) if self.dt > 0. else 1.
+            else:
+                self.dt *= 2.
+            self.dt = min(self.dt, stellar_step)
+            self.dt = self._transfer_step(self.star1, self.dt)
+            self.dt = self._transfer_step(self.star2, self.dt)
+            self._limit_transfer_events()
+            return
+
+        self.dt = stellar_step
+        if self.step == 0:
+            return
+        previous = self.data[self.step - 1]
+        if previous['state'] == b'semidetached':
+            self.event = 'RLOF end'
+            return
+        elapsed = self.time - previous['time'] * 1.e6
+        if previous['state'] == b'detached' and elapsed > 0.:
+            # Saved filling factors refer to the semi-major axis. Convert
+            # the previous row with its own eccentricity before extrapolating.
+            scale = 1. - previous['ecc']
+            self._limit_contact(self._periastron_filling(self.star1), previous['R1_div_RL1'] / scale, elapsed)
+            self._limit_contact(self._periastron_filling(self.star2), previous['R2_div_RL2'] / scale, elapsed)
+
+    @staticmethod
+    def _transfer_step(star, dt):
+        """Bound the net change of either component, including the first step."""
+        rate = abs(star.mdot_mt + star.mdot_wind)
+        if rate * dt > _TRANSFER_MASS_FRACTION * star.mass:
+            return _TRANSFER_MASS_FRACTION * star.mass / rate
+        return dt
+
+    def _limit_transfer_events(self):
+        """Resolve stripping, Eddington-limited WD transfer and impending explosions."""
+        donor, accretor = (self.star1, self.star2) if self.star1.mdot_mt < 0. else (self.star2, self.star1)
+        gw_fraction = 0.002
+        if donor.mdot_mt < 0.:
+            loss = -(donor.mdot_mt + donor.mdot_wind)
+            if loss > 0. and donor.type in (2, 3, 4, 5, 6, 8, 9):
+                envelope = max(0., donor.mass - donor.M_core)
+                self.dt = min(self.dt, max(0.1, _ENVELOPE_LOSS_FRACTION * envelope / loss))
+                if donor.type == 2:
+                    self._limit_hg_stripping(donor, loss)
+            if 10 <= donor.type <= 12 and 10 <= accretor.type <= 12:
+                # Resolve the change from Eddington-limited to half retention.
+                if accretor.mdot_mt < -0.5 * donor.mdot_mt:
+                    self.dt = min(self.dt, 0.25 * _TRANSFER_MASS_FRACTION * donor.mass / -donor.mdot_mt)
+                    gw_fraction *= 0.25
+            # The ordinary WD thresholds, including wind accretion, are
+            # already applied by SingleStar.limit_mass_radius_change().
+            if 7 <= donor.type <= 10 and accretor.type in (10, 11) and accretor.mdot_mt > 0.:
+                rate = accretor.mdot_mt + accretor.mdot_wind
+                threshold = self._helium_ignition_mass(accretor)
+                if rate > 0. and accretor.mass < threshold:
+                    self.dt = min(self.dt, (threshold - accretor.mass) / rate)
+        if self.jdot_gr < 0.:
+            self.dt = min(self.dt, gw_fraction * self.jorb / -self.jdot_gr)
+
+    def _limit_hg_stripping(self, donor, loss):
+        """Land on the last HG track that can contain the existing core."""
+        if donor.mass0 != donor.mass or donor.mass <= donor.zpars[2]:
+            return
+        self.dt = min(self.dt, _HG_TRANSFER_FRACTION * (donor.tscls[1] - donor.t_ms) * 1.e6)
+        trial = donor.mass - loss * self.dt
+        # The inverse is monotone within each intermediate/high-mass branch.
+        # Do not extrapolate it through a change of branch or the He flash.
+        massive = donor.mass > donor.zpars[3]
+        if trial <= donor.zpars[2] or (trial > donor.zpars[3]) != massive:
+            return
+        stage = 'HeI' if massive else 'bgb'
+        if donor.mc_bgb(trial, stage) < donor.M_core < donor.GB[9]:
+            boundary = donor.mc_bgb_invert(donor.M_core, stage)
+            gap = donor.mass - boundary
+            # Stay on the accepted side of the inverse despite roundoff.
+            if gap > 1.e-10 * donor.mass:
+                self.dt = min(self.dt, (gap - 1.e-12 * donor.mass) / loss)
+
+    def _limit_orbital_change(self):
+        """Limit the exchange after capping each tidal torque at synchronization."""
+        # J can stay nearly constant while tides change e rapidly. The
+        # factor 1-e sets the periastron distance at fixed semi-major axis.
+        self.tide_effect(adjustment=True)
+        self.refresh()
+        max_delta_e = _ECCENTRICITY_STEP_FRACTION * (1. - self.ecc)
+        if abs(self.edot) * self.dt > max_delta_e:
+            self.dt = max_delta_e / abs(self.edot)
+            self.tide_effect(adjustment=True)
+            self.refresh()
+        if self.state == 'semidetached':
+            # During transfer, limit net loss to 2% in addition to the GW cap.
+            while -self.jdot * self.dt > 0.02 * self.jorb:
+                self.dt *= 0.5
+                self.tide_effect(adjustment=True)
+                self.refresh()
+        else:
+            # A raw synchronization torque can vastly exceed the transferable
+            # spin. Recalculate it whenever the orbital limit shortens the step.
+            limit = 0.002 * self.jorb
+            if abs(self.jdot) * self.dt > limit:
+                self.dt = limit / abs(self.jdot)
+                self.tide_effect(adjustment=True)
+                self.refresh()
+                while abs(self.jdot) * self.dt > limit * (1. + 1.e-12):
+                    self.dt *= 0.5
+                    self.tide_effect(adjustment=True)
+                    self.refresh()
+
+    def _limit_contact(self, ratio, previous_ratio, elapsed):
+        """Extrapolate R_mt / R_L to unity using the last detached step in years."""
+        if 0.9 < ratio < 1. and ratio > previous_ratio:
+            time_to_contact = (1. - ratio) * elapsed / (ratio - previous_ratio)
+            self.dt = min(self.dt, max(_EVENT_STEP_YR, time_to_contact))
+
     def limit_timestep(self):
         """Cap the next step at the next integer Gyr or the end of the track."""
         boundary = min(self.max_evolution_time_myr * 1e6, ((self.time // 1e9) + 1) * 1e9)
@@ -328,8 +361,18 @@ class BinaryStar:
     def advance_clock(self, boundary):
         if self.dt == boundary - self.time:
             self.time = boundary  # Keep exact boundary timestamps after conversion to Myr.
+            self._clock_residual = 0.
+        elif self.dt > 0.:
+            # The final GW-driven steps may be shorter than one ulp of the
+            # system age. Accumulate their residual without enlarging the
+            # physical dt used for the orbit or the individual stellar ages.
+            increment = self.dt + self._clock_residual
+            new_time = self.time + increment
+            if self._clock_residual != 0. or new_time == self.time:
+                self._clock_residual = increment - (new_time - self.time)
+            self.time = new_time
         else:
-            self.time += self.dt
+            raise ValueError('A binary timestep must be positive before the endpoint')
         self.star1.time = self.star2.time = self.time
 
     def update_time(self, use_min_timestep=False):
@@ -338,13 +381,15 @@ class BinaryStar:
         if use_min_timestep:
             # Advance just enough to clear transient event flags. A 1 yr jump can
             # skip most or all of the inspiral of a newly formed compact binary.
-            self.dt = 1e-6  # yr (about 31.6 s)
+            self.dt = _EVENT_STEP_YR
 
         boundary = self.limit_timestep()
         self.star1.dt = self.star2.dt = self.dt
         self.advance_clock(boundary)
-        self.star1.age = self.star1.age + self.dt / 1e6
-        self.star2.age = self.star2.age + self.dt / 1e6
+        if self.star1.type != 15:
+            self.star1.age += self.dt / 1.e6
+        if self.star2.type != 15:
+            self.star2.age += self.dt / 1.e6
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                            Update the iteration counter.
@@ -358,11 +403,12 @@ class BinaryStar:
     # ------------------------------------------------------------------------------------------------------------------
     #                                                 Finish the evolution.
     # ------------------------------------------------------------------------------------------------------------------
+    def _endpoint_saved(self):
+        """An instantaneous event may have recorded the final state already."""
+        return self.step > 0 and self.data[self.step - 1]['time'] >= self.max_evolution_time_myr * 1.e6 / 1.e6
+
     def finish(self):
-        # In some cases, such as disruption by a supernova at the final moment,
-        # do not record the final system state repeatedly.
-        # 在某些情况(最后一刻发生SN瓦解), 不再重复记录系统最终状态
-        if self.data[self.step - 1]['time'] >= self.max_evolution_time_myr:
+        if self._endpoint_saved():
             end_step = self.step
         else:
             self.save()
@@ -377,83 +423,79 @@ class BinaryStar:
     #                                                    保存当前属性
     # ------------------------------------------------------------------------------------------------------------------
     def save(self):
-        if self.step >= self.max_evolution_steps:
+        if self.step >= len(self.data):
             raise RuntimeError('max_evolution_steps reached while recording a binary event')
         self.star1.save()
         self.star2.save()
-        self.data[self.step]['time'] = self.time / 1e6
-        self.data[self.step]['ecc'] = self.ecc
-        self.data[self.step]['period'] = self.period * day_per_year
-        self.data[self.step]['sep'] = self.sep
-        self.data[self.step]['type1'] = self.star1.type
-        self.data[self.step]['type2'] = self.star2.type
-        self.data[self.step]['m1'] = self.star1.mass
-        self.data[self.step]['m2'] = self.star2.mass
-        self.data[self.step]['mc1'] = self.star1.M_core
-        self.data[self.step]['mc2'] = self.star2.M_core
-        self.data[self.step]['R1_div_RL1'] = self.star1.R_mt / self.star1.R_rl if self.state != 'disrupted' else -1
-        self.data[self.step]['R2_div_RL2'] = self.star2.R_mt / self.star2.R_rl if self.state != 'disrupted' else -1
-        self.data[self.step]['event'] = self.event_map()
-        self.data[self.step]['state'] = self.state_map()
-        self.data[self.step]['jorb'] = self.jorb
-        self.data[self.step]['jdot'] = self.jdot
-        self.data[self.step]['jdot_wind'] = self.jdot_wind
-        self.data[self.step]['jdot_tide'] = self.jdot_tide
-        self.data[self.step]['jdot_mt'] = self.jdot_mt
-        self.data[self.step]['jdot_gr'] = self.jdot_gr
-        self.data[self.step]['edot'] = self.edot
-        self.data[self.step]['edot_wind'] = self.edot_wind
-        self.data[self.step]['edot_tide'] = self.edot_tide
-        self.data[self.step]['edot_gr'] = self.edot_gr
-        self.data[self.step]['v_offset_x'] = self.v_offset[0]
-        self.data[self.step]['v_offset_y'] = self.v_offset[1]
-        self.data[self.step]['v_offset_z'] = self.v_offset[2]
-        self.data[self.step]['v1_offset_x'] = self.v1_offset[0]
-        self.data[self.step]['v1_offset_y'] = self.v1_offset[1]
-        self.data[self.step]['v1_offset_z'] = self.v1_offset[2]
-        self.data[self.step]['v2_offset_x'] = self.v2_offset[0]
-        self.data[self.step]['v2_offset_y'] = self.v2_offset[1]
-        self.data[self.step]['v2_offset_z'] = self.v2_offset[2]
+        row = self.data[self.step]
+        row['time'] = self.time / 1e6
+        row['ecc'] = self.ecc
+        row['period'] = self.period * day_per_year
+        row['sep'] = self.sep
+        row['type1'] = self.star1.type
+        row['type2'] = self.star2.type
+        row['m1'] = self.star1.mass
+        row['m2'] = self.star2.mass
+        row['mc1'] = self.star1.M_core
+        row['mc2'] = self.star2.M_core
+        row['R1_div_RL1'] = self.star1.R_mt / self.star1.R_rl if self.state != 'disrupted' else -1
+        row['R2_div_RL2'] = self.star2.R_mt / self.star2.R_rl if self.state != 'disrupted' else -1
+        row['event'] = self.event_map()
+        row['state'] = self.state_map()
+        row['jorb'] = self.jorb
+        row['jdot'] = self.jdot
+        row['jdot_wind'] = self.jdot_wind
+        row['jdot_tide'] = self.jdot_tide
+        row['jdot_mt'] = self.jdot_mt
+        row['jdot_gr'] = self.jdot_gr
+        row['edot'] = self.edot
+        row['edot_wind'] = self.edot_wind
+        row['edot_tide'] = self.edot_tide
+        row['edot_gr'] = self.edot_gr
+        row['v_offset_x'] = self.v_offset[0]
+        row['v_offset_y'] = self.v_offset[1]
+        row['v_offset_z'] = self.v_offset[2]
+        row['v1_offset_x'] = self.v1_offset[0]
+        row['v1_offset_y'] = self.v1_offset[1]
+        row['v1_offset_z'] = self.v1_offset[2]
+        row['v2_offset_x'] = self.v2_offset[0]
+        row['v2_offset_y'] = self.v2_offset[1]
+        row['v2_offset_z'] = self.v2_offset[2]
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                        Update the current orbital parameters.
     #                                                   更新当前轨道参数
     # ------------------------------------------------------------------------------------------------------------------
     def update(self):
-        # Refresh variables: total orbital-angular-momentum and eccentricity derivatives.
-        # 刷新变量(总的轨道角动量/偏心率变化率)
+        """Finish the secular step before applying any instantaneous explosion."""
         self.refresh()
-
-        # Update the total binary mass.
-        # 更新双星总质量
-        self.totalmass = self.star1.mass + self.star2.mass
-
-        # Update orbital angular momentum.
-        # 更新轨道角动量
         self.jorb += self.jdot * self.dt
-
-        # Update orbital eccentricity.
-        # 更新轨道偏心率
         self.ecc += self.edot * self.dt
-        self.ecc = 0 if self.ecc < 1e-10 else self.ecc
+        self.ecc = 0. if self.ecc < 1.e-10 else self.ecc
+        if not (0. < self.jorb < np.inf and 0. <= self.ecc < 1.):
+            raise ValueError('Invalid angular momentum or eccentricity for a bound orbit')
 
-        # If a supernova occurred, include the effect of the natal kick on the orbit.
-        # 如果发生超新星爆炸, 考虑natal kick对轨道的影响
-        self.check_SN()
-
-        if self.state == 'disrupted':
+        self.totalmass = self.star1.mass + self.star2.mass
+        if self.star1.event != 'None' or self.star2.event != 'None':
+            # The stellar updates already installed the remnants. Recover
+            # the orbit at the instant *before* ejection with the old masses
+            # and the angular momentum and eccentricity just advanced.
+            self.sep = self._separation_from_j(self._pre_sn_mass(self.star1), self._pre_sn_mass(self.star2))
+            self.check_SN()
             return
-        else:
-            # Update semi-major axis, period, and angular frequency.
-            # 更新轨道半长轴/周期/角频率
-            self.sep = self.totalmass * self.jorb ** 2 / (
-                    (self.star1.mass * self.star2.mass * 2 * np.pi) ** 2 * period_to_sep ** 3 * (1 - self.ecc ** 2))
-            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5
-            self.omega = 2 * np.pi / self.period
 
-            # Update Roche-lobe radii.
-            # 更新洛希瓣大小
-            self.cal_radius_rochelobe()
+        self.sep = self._separation_from_j(self.star1.mass, self.star2.mass)
+        self._refresh_orbit()
+
+    def _separation_from_j(self, m1, m2):
+        return (m1 + m2) * self.jorb ** 2 / (
+            (m1 * m2 * 2 * np.pi) ** 2 * period_to_sep ** 3 * (1 - self.ecc ** 2))
+
+    def _refresh_orbit(self):
+        """Use the current masses and semi-major axis to refresh the bound orbit."""
+        self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5
+        self.omega = 2 * np.pi / self.period
+        self.cal_radius_rochelobe()
 
     # ------------------------------------------------------------------------------------------------------------------
     #                        Handle the orbital and stellar properties after binary disruption.
@@ -462,7 +504,7 @@ class BinaryStar:
     def process_disrupted_system(self):
         self.state = 'disrupted'
         self.ecc = -1
-        self.period = 0
+        self.period = self.omega = 0.
         self.sep = 0
         self.jorb = 0
         self.star1.R_rl = -1
@@ -477,78 +519,42 @@ class BinaryStar:
     #                                   Handle complete disruption by Ia or PISN
     # ------------------------------------------------------------------------------------------------------------------
     def process_massless_SN(self):
-        self.event = 'disrupt'
-        # Both components can be destroyed in the same timestep, leaving no survivor velocity to calculate.
-        if self.star1.type != 15 or self.star2.type != 15:
-            if self.star1.event in ('Ia', 'PISN'):
-                self.supernova_in_binary(self.star1, self.star2)
-            else:
-                self.supernova_in_binary(self.star2, self.star1)
-        self.totalmass = self.star1.mass + self.star2.mass
-        self.process_disrupted_system()
+        """An Ia during RLOF can also occur after the secular orbit was updated."""
+        self.check_SN()
 
     # ------------------------------------------------------------------------------------------------------------------
     #                          Continue the evolution after the binary orbit has been disrupted.
     #                                                  双星轨道瓦解后续演化
     # ------------------------------------------------------------------------------------------------------------------
     def evolve_disrupted_system(self):
-        # Only one stellar component remains.
-        # 只剩下单星
-        if self.star1.type != 15 and self.star2.type == 15:
-            self.star1.evolve(loop=False)
-            self.star2.StellarProp()
-            self.dt = self.star1.dt
-        elif self.star1.type == 15 and self.star2.type != 15:
-            self.star2.evolve(loop=False)
-            self.star1.StellarProp()
-            self.dt = self.star2.dt
-        # Both stars survive, but the binary orbit has been disrupted.
-        # 双星都存在只是轨道瓦解
-        elif self.star1.type != 15 and self.star2.type != 15:
-            self.star1.evolve(loop=False)
-            self.star2.evolve(loop=False)
-            self.dt = min(self.star1.dt, self.star2.dt)
-        # Neither component remains; this is rare and mainly possible for double-degenerate Type Ia SN models.
-        else:
-            self.dt = self.max_evolution_time_myr * 1e6 - self.time
+        """Prepare independent components on the shared clock. Return True at the endpoint."""
+        end = self.max_evolution_time_myr * 1.e6
+        # A disruption exactly at the endpoint has already recorded its
+        # impulses. Otherwise finish the last pending stellar step too.
+        if self.time >= end and self._endpoint_saved():
+            self.finish()
+            return True
 
-        boundary = self.limit_timestep()
+        self.dt = end - self.time
         for star in (self.star1, self.star2):
             if star.type != 15:
-                star.dt = self.dt
-                star.age += self.dt / 1e6
+                star.evolve(loop=False)
+                self.dt = min(self.dt, star.dt)
+        self.totalmass = self.star1.mass + self.star2.mass
+        self.v1_offset[:] = self.star1.v_kick
+        self.v2_offset[:] = self.star2.v_kick
+        if self.time >= end:
+            self.finish()
+            return True
 
-        # Add velocity offsets if kicks occurred.
-        # 如果发生kick, 则添加速度偏移
-        self.v1_offset = self.star1.v_kick
-        self.v2_offset = self.star2.v_kick
-
-        # Save the current binary state.
-        # 保存双星的当前属性
         self.save()
-
-        # For stars that just underwent a supernova, set all mass-loss/transfer rates to zero to prevent further evolution.
-        # 对于发生超新星爆炸的恒星, 将其质量变化率为零, 防止继续演化
-        for star in (self.star1, self.star2):
-            if star.event in ('AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia'):
-                star.mdot = star.mdot_wind = star.mdot_wind_loss = star.mdot_wind_acc = star.mdot_mt = 0
-
-        # Clear transient event and kick-velocity records.
-        # 重置各类速度
-        self.star1.event = 'None'
-        self.star2.event = 'None'
-        self.star1.v_kick = np.full(3, np.nan)
-        self.star2.v_kick = np.full(3, np.nan)
-        self.v1_offset = np.full(3, np.nan)
-        self.v2_offset = np.full(3, np.nan)
-
-        # Advance the evolution time and stellar ages to the next step.
-        # 更新下一步的演化时间和恒星年龄
-        self.advance_clock(boundary)
-
-        # Update the iteration counter.
-        # 更新迭代次数
+        # Keep the rates for the next stellar update, clear one-off impulses.
+        self.star1.event = self.star2.event = 'None'
+        self.star1.v_kick.fill(np.nan)
+        self.star2.v_kick.fill(np.nan)
+        self.update_time()
         self.update_step()
+        return False
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                           Refresh the derivative terms.
@@ -564,1094 +570,650 @@ class BinaryStar:
     #                                   Reset the derivative terms and transient flags.
     #                                                       重置变量
     # ------------------------------------------------------------------------------------------------------------------
+    def _clear_orbital_rates(self):
+        self.jdot = self.jdot_wind = self.jdot_tide = self.jdot_mt = self.jdot_gr = 0.
+        self.edot = self.edot_wind = self.edot_tide = self.edot_gr = 0.
+
     def reset(self):
         self.star1.reset()
         self.star2.reset()
-        self.jdot = self.jdot_wind = self.jdot_tide = self.jdot_mt = self.jdot_gr = 0.
-        self.edot = self.edot_wind = self.edot_tide = self.edot_gr = 0.
+        self._clear_orbital_rates()
         # Initialize the current binary state and event flag.
         # 初始化当前状态和事件
         self.state = 'detached'
         self.event = 'None'
-        # Reset velocity offsets.
-        # 重置速度偏移
-        self.v_offset = np.full(3, np.nan)
-        self.v1_offset = np.full(3, np.nan)
-        self.v2_offset = np.full(3, np.nan)
+        self.v_offset.fill(np.nan)
+        self.v1_offset.fill(np.nan)
+        self.v2_offset.fill(np.nan)
 
     # ------------------------------------------------------------------------------------------------------------------
     #                               Check whether either component overfills its Roche lobe.
     #                                                    检查充满洛希瓣情况
     # ------------------------------------------------------------------------------------------------------------------
-    def check_overfill(self):
-        # Use the ratio between the stellar mass-transfer radius and the periastron Roche-lobe radius.
-        # 考虑恒星半径和对应的近心点洛希瓣半径的比值
-        r_rl = (self.star1.R_mt / (self.star1.R_rl * (1 - self.ecc)),
-                self.star2.R_mt / (self.star2.R_rl * (1 - self.ecc)))
+    def _periastron_filling(self, star):
+        """Fitted radius divided by the Eggleton radius at closest approach."""
+        return star.R_mt / (star.R_rl * (1. - self.ecc))
 
-        # Neither component overfills its Roche lobe.
-        # 双星都未充满洛希瓣
-        if r_rl[0] < 1 and r_rl[1] < 1:
+    def check_overfill(self):
+        """Choose the deeper donor, record its first episode and route the interaction."""
+        fill1 = self._periastron_filling(self.star1)
+        fill2 = self._periastron_filling(self.star2)
+        if fill1 < 1. and fill2 < 1.:
             return
 
-        # Choose the component with the deeper Roche-lobe overflow.
-        # 确定充满洛希瓣程度更深的恒星
-        stars = (self.star1, self.star2)
-        q = (self.q1, self.q2)
-        i = 1 if r_rl[1] > r_rl[0] else 0
+        i = 1 if fill2 > fill1 else 0
+        donor, companion = (self.star2, self.star1) if i else (self.star1, self.star2)
+        if donor.first_mt_case == 0:
+            if donor.type <= 1:
+                donor.first_mt_case = 1
+            elif donor.type <= 4:
+                donor.first_mt_case = 2
+            elif donor.type <= 6:
+                donor.first_mt_case = 3
 
-        # Record the first donor-side mass-transfer case for the current donor.
-        if stars[i].first_mt_case == 0:
-            if stars[i].type <= 1:
-                stars[i].first_mt_case = 1
-            elif stars[i].type <= 4:
-                stars[i].first_mt_case = 2
-            elif stars[i].type <= 6:
-                stars[i].first_mt_case = 3
-            else:
-                pass
-
-        # Determine whether mass transfer is dynamically stable.
-        # 确定物质转移的稳定性
-        if r_rl[0] >= 1 and r_rl[1] >= 1:
-            # If both stars overfill their Roche lobes, the interaction is assumed to be unstable.
-            # 双星都充满洛希瓣, 一定不稳定
-            stable = False
-            # if stars[i].type >= 10:
-            #     self.merge(i)
-            # else:
-            #     self.CE_evolution(i)
-        else:
-            # NS/BH binary: merge directly.
-            if stars[i].type in {13, 14} and stars[1 - i].type in {13, 14}:
-                stable = False
-
-            # WD + NS/BH system: form an UCXB or merge depending on the WD mass.
-            elif stars[i].type in {10, 11, 12} and stars[1 - i].type in {13, 14}:
-                if stars[i].mass > max_wd_mass_stable_mt_to_ns_bh:
-                    stable = False
-                else:
-                    stable = True
-
-            # Double-WD system: AM CVn channel or merger.
-            elif stars[i].type in {10, 11, 12} and stars[1 - i].type in {10, 11, 12}:
-                if stars[i].mass / stars[1 - i].mass > 0.628:
-                    stable = False
-                else:
-                    stable = True
-
-            # Hydrogen-rich donor with an NS/BH accretor.
-            elif stars[i].type <= 6 and stars[1 - i].type in {13, 14}:
-                # 【Shao, Y., & Li, X.-D. 2021, ApJ, 920, 81】
-                if q[i] < 2:
-                    stable = True
-                elif q[i] > 2.1 + 0.8 * stars[1 - i].mass:
-                    stable = False
-                else:
-                    radmax = 10 ** (-0.5583 * np.log10(stars[i].mass) ** 2 + 2.6937 * np.log10(stars[i].mass) + 0.2573)
-                    radmin = 6.6 - 26.1 * q[i] + 11.4 * q[i] ** 2
-                    if stars[i].R > radmax or stars[i].R < radmin:
-                        stable = False
-                    else:
-                        stable = True
-                # zeta_Adiabatic from eq (57/61) Soberman, Phinney, vdHeuvel (1997)
-                # zeta_RL from Woods et al., 2012
-                # if stars[i].type >= 2:
-                #     mc = stars[i].M_core / stars[i].mass
-                #     term = 2 / 3 * mc / (1 - mc) - 1 / 3 * (1 - mc) / (1 + 2 * mc)
-                #     zeta_Adiabatic = term - 0.03 * mc + 0.2 * mc / (1 + 1 / (1 - mc) ** 6)
-                #     beta = 1
-                #     term1 = 2 * (q[i] - 1) - q[i] * (1 - beta) / (q[i] + 1)
-                #     term2 = q[i] ** (1/3) * (1.2 * q[i] ** (1/3) + 1 / (1 + q[i] ** (1/3)))
-                #     term3 = 3 * (0.6 * q[i] ** (2/3) + np.log(1 + q[i] ** (1/3)))
-                #     term4 = 1 + beta * q[i]
-                #     zeta_RL = term1 + (2 / 3 - term2 / term3) * term4
-                #     if zeta_Adiabatic < zeta_RL:
-                #         self.CE_evolution(i)
-                #     else:
-                #         self.RLOF(i)
-            
-            # Helium-star donor with an NS/BH accretor.
-            elif stars[i].type in {7, 8, 9} and stars[1 - i].type in {13, 14}:
-                # If the period is shorter than 0.06 d, CE evolution may occur (Tauris 2015, MNRAS, 451, 2123).
-                # 如果周期小于0.06天, 则可能会发生CE (Tauris, T. 2015, MNRAS, 451, 2123)
-                if stars[i].mass > 2.7 and self.period <= 1.644e-4:
-                    qc = 0.01
-                else:
-                    qc = 10
-                if q[i] > qc:
-                    stable = False
-                else:
-                    stable = True
-
-            # Two hydrogen-rich stars.
-            elif (stars[i].type in {0, 1, 2} or (stars[i].type == 4 and stars[i].mass0 >= 12)) and stars[
-                1 - i].type <= 2:
-                # ZAMS overfilling Roche lobe
-                if self.step == 0:
-                    mass1i = self.star1.mass
-                    mass2i = self.star2.mass
-                    tbi = self.period * day_per_year
-                # ZAMS underfilling Roche lobe
-                else:
-                    mass1i = self.data[0]['m1']
-                    mass2i = self.data[0]['m2']
-                    tbi = self.data[0]['period']
-                if i == 0:
-                    qc = MT_stability_MS(stars[i].type, mass1i, mass2i, tbi, mass_accretion_model)
-                else:
-                    qc = MT_stability_MS(stars[i].type, mass2i, mass1i, tbi, mass_accretion_model)
-                if q[i] > qc:
-                    stable = False
-                else:
-                    stable = True
-
-            # Hertzsprung-gap donor.
-            elif stars[i].type == 2:
-                qc = 4
-                if q[i] > qc:
-                    stable = False
-                else:
-                    stable = True
-
-            # Giant donor.
-            elif stars[i].type in {3, 5, 6}:
-                # qc = (1.67d0-zpars(7)+2.d0*(massc(j1)/mass(j1))**5)/2.13d0
-                # Alternatively use condition of Hjellming & Webbink, 1987, ApJ, 318, 794.
-                qc = 0.362 + 1 / (3 * (1 - stars[i].M_core / stars[i].mass))
-                if q[i] > qc:
-                    stable = False
-                else:
-                    stable = True
-
-            # Other cases.
-            else:
-                qc = 3.0
-                if q[i] > qc:
-                    stable = False
-                else:
-                    stable = True
-
-            # If the donor overfills its Roche lobe very deeply, the orbit is extremely tight,
-            # and the companion is compact, gravitational radiation can become so strong that
-            # the orbital energy would become negative; in that case force a merger.
-            # This differs from the traditional BSE treatment: for BH + giant semidetached systems,
-            # the stability is judged using Shao & Li (2021), regardless of the giant's overfilling factor,
-            # because the BSE radius is a fitting radius rather than the physical radius.
-            # 如果是donor星充满洛希瓣程度太深, 双星轨道间距太近, 伴星也是致密星, 引力波会非常强烈, 可能会产生负的轨道能, 这时候让它们并合
-            # 这里有个地方和传统bse处理方式不一样, 对于黑洞+巨星半接系统, 根据shao2021的结果判定稳定性,
-            # 不管巨星充满洛希瓣的渗溢程度, 因为bse中半径是拟合半径, 而非真实半径
-            if r_rl[i] > 7 and self.period <= 2.7e-4 and stars[1 - i].type >= 10:
-                stable = False
-
-            # For highly eccentric systems, at least one component must be an NS/BH, so treat the interaction as a collision.
-            # 如果系统是极端偏心系统, 则必有一个致密星为中子星/黑洞, 进入碰撞演化
-            if self.ecc > 0.5:
-                stable = False
-
-        # Route the system to stable RLOF, direct collision, or CE evolution according to the component types.
-        # 根据双星类型进入RLOF/碰撞/CE演化
-        if stable:
+        contact = fill1 >= 1. and fill2 >= 1.
+        if not contact and self._stable_transfer(i, donor, companion, max(fill1, fill2)):
             self.RLOF(i)
+            return
+
+        # Stars without extended cores collide directly. Otherwise use CE.
+        if not self._has_giant_envelope(donor) and not self._has_giant_envelope(companion):
+            self.collision(i)
         else:
-            types_without_core = {0, 1, 7, 10, 11, 12, 13, 14}
-            if stars[i].type in types_without_core and stars[1 - i].type in types_without_core:
-                self.collision(i)
+            self.CE_evolution(i)
+
+    def _stable_transfer(self, i, donor, accretor, filling):
+        """POPKIN stability criteria for a single overflowing component."""
+        # Preserve the existing high-eccentricity and deep-overflow exclusions.
+        if self.ecc > 0.5 or (filling > 7. and self.period <= 2.7e-4 and accretor.type >= 10):
+            return False
+
+        q = self.q2 if i else self.q1
+        if accretor.type in (13, 14):
+            if donor.type >= 13:
+                return False
+            if donor.type >= 10:
+                return donor.mass <= max_wd_mass_stable_mt_to_ns_bh
+            if donor.type >= 7:
+                # Tauris (2015), period in years, approximately 0.06 d.
+                short = donor.mass > 2.7 and self.period <= 1.644e-4
+                return q <= (0.01 if short else 10.)
+            # Shao & Li (2021), hydrogen-rich donors with NS/BH accretors.
+            if q < 2.:
+                return True
+            if q > 2.1 + 0.8 * accretor.mass:
+                return False
+            log_mass = np.log10(donor.mass)
+            r_max = 10 ** (-0.5583 * log_mass ** 2 + 2.6937 * log_mass + 0.2573)
+            r_min = 6.6 - 26.1 * q + 11.4 * q ** 2
+            return r_min <= donor.R <= r_max
+
+        if 10 <= donor.type <= 12 and 10 <= accretor.type <= 12:
+            return q <= 0.628
+        if (donor.type <= 2 or (donor.type == 4 and donor.mass0 >= 12.)) and accretor.type <= 2:
+            # The fitted threshold uses initial masses in donor order and
+            # the initial period in days, even if the donor has changed.
+            if self.step == 0:
+                md, ma, period = donor.mass, accretor.mass, self.period * day_per_year
             else:
-                self.CE_evolution(i)
+                initial = self.data[0]
+                md = initial['m2'] if i else initial['m1']
+                ma = initial['m1'] if i else initial['m2']
+                period = initial['period']
+            return stable_ms_transfer(donor.type, md, ma, period, q, mass_accretion_model)
+        if donor.type == 2:
+            return q <= 4.
+        if donor.type in (3, 5, 6):
+            # Hjellming & Webbink (1987). The critical ratio diverges as
+            # the remaining envelope vanishes.
+            envelope_fraction = 1. - donor.M_core / donor.mass
+            return envelope_fraction <= 0. or q <= 0.362 + 1. / (3. * envelope_fraction)
+        return q <= 3.
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                      Dynamically stable Roche-lobe overflow
     #                                                  动力学稳定物质转移
     # ------------------------------------------------------------------------------------------------------------------
-    def RLOF(self, i):
-        # Set the binary to a semidetached state.
-        # 更新双星状态
-        self.state = 'semidetached'
+    @staticmethod
+    def _donor_transfer_rate(donor, filling):
+        """Positive transfer rate in M_sun/yr, zero without overfill.
 
-        # Store the two stars in a list for compact indexing.
-        # 添加恒星列表, 方便调用
-        stars = [self.star1, self.star2]
-        q = [self.q1, self.q2]
-        r_rl = [self.star1.R_mt / self.star1.R_rl, self.star2.R_mt / self.star2.R_rl]
+        Hurley et al. (2002), eqs. 58–62, with POPKIN's HG and degenerate
+        donor factors. For eccentric orbits the periastron rate is a proxy
+        for the secular rate, without instantaneous circularization.
+        """
+        if filling <= 1.:
+            return 0.
+        rate = 3.e-6 * np.log(filling) ** 3 * min(donor.mass, 5.) ** 2
+        if donor.type == 2:
+            rate *= max(1. - donor.M_core / donor.mass, 0.01)
+        elif donor.type >= 10:
+            rate = rate * 1.e3 * donor.mass / max(donor.R, 1.e-4)
 
-        # Nuclear-timescale mass-transfer rate in units of Msun/yr.
-        # 核时标物质转移(太阳质量/年)
-        stars[i].mdot_mt = -3e-6 * np.log(r_rl[i]) ** 3 * min(stars[i].mass, 5) ** 2
+        giant = 2 <= donor.type <= 9 and donor.type != 7
+        timescale = donor.tau_kh if giant else donor.tau_dyn
+        return min(rate, donor.mass / timescale) if timescale > 0. else rate
 
-        # Reduce the mass-transfer rate for Hertzsprung-gap donors.
-        # The physical reason for this correction is inherited from the BSE treatment and is not fully clear here.
-        # 降低HG恒星的物质转移速率, 俺也不知道为什么
-        if stars[i].type == 2:
-            stars[i].mdot_mt = stars[i].mdot_mt * max(1 - stars[i].M_core / stars[i].mass, 0.01)
+    @staticmethod
+    def _helium_ignition_mass(wd):
+        """Total mass at helium ignition for a He or CO WD (Hurley et al. 2002)."""
+        return _HE_WD_IA_MASS if wd.type == 10 else wd.mass0 + _CO_WD_HE_GAIN
 
-        # For WD donors, the initial mass-transfer rate can be very large and roughly scales with mass.
-        # Therefore, in WD-to-NS systems the early mass-transfer phase is short: the WD mass can quickly drop
-        # below 0.1 Msun, followed by a long-lived low-rate transfer phase that may last up to a Hubble time.
-        # 对致密星WD来说, 物质转移速率会很大, 通常与质量成正比, 因此WD向NS转移物质的初期时标很短, 很快WD的质量就下降到0.1M_sun以下,
-        # 之后就是长期的低速率物质转移, 甚至可以到哈勃时标结束
-        if stars[i].type >= 10:
-            stars[i].mdot_mt = stars[i].mdot_mt * 1e3 * stars[i].mass / max(stars[i].R, 1e-4)
+    def _check_helium_ignition(self):
+        """Use the completed step even when the donor has changed type or detached."""
+        donor, wd = (self.star1, self.star2) if self.star2.mdot_mt > 0. else (self.star2, self.star1)
+        if wd.type not in (10, 11) or wd.mdot_mt <= 0.:
+            return
+        previous = self.step - 1
+        if (wd.data[previous]['type'] == wd.type and 7 <= donor.data[previous]['type'] <= 10
+                and wd.mass >= self._helium_ignition_mass(wd)):
+            wd._type_ia()
 
-        # For giant-like donors, limit the transfer rate by the thermal timescale.
-        # For other stellar types, limit it by the dynamical timescale.
-        # 对于类巨星, 限制物质转移速率在热速率内, 对于其他类型的恒星, 限制在动力学速率内
-        if 2 <= stars[i].type <= 9 and stars[i].type != 7:
-            stars[i].mdot_mt = -min(abs(stars[i].mdot_mt), stars[i].mass / stars[i].tau_kh)
-        else:
-            stars[i].mdot_mt = -min(abs(stars[i].mdot_mt), stars[i].mass / stars[i].tau_dyn)
+    @staticmethod
+    def _thermal_retention(donor, accretor, supply):
+        """Thermal-timescale retention fraction, bounded above by unity."""
+        if accretor.tau_kh <= 0. or supply <= 0.:
+            return 0.
+        return min(1., 10. * (donor.mass / supply) / accretor.tau_kh)
 
-        # Mass-transfer timescale of the donor.
-        # 计算donor星的物质转移时标
-        tau_mt = stars[i].mass / abs(stars[i].mdot_mt)
-
-        # Specific orbital angular momentum carried away by non-accreted material.
-        # This assumes that material not retained by the accretor, e.g. nova ejecta or super-Eddington outflows,
-        # leaves the system with the specific orbital angular momentum of the accretor.
-        # 吸积星的比轨道角动量(假设没有吸积的物质[新星、超爱丁顿]会带走吸积星的比轨道角动量)
-        specific_angular_momentum = self.omega * self.sep ** 2 * np.sqrt(1.0 - self.ecc ** 2) * stars[
-            i].mass ** 2 / self.totalmass ** 2
-
-        # Determine the accretion efficiency of the companion.
-        # Accretion onto H-rich stars: several accretion-efficiency prescriptions are available.
-        # 确定伴星的吸积效率
-        # 对于富氢恒星的吸积, 考虑几种吸积效率模型
-        if stars[1 - i].type in {0, 1, 2, 4}:
+    def _stellar_accretion_rate(self, donor, accretor, supply):
+        """Retention before the Eddington cap for a non-degenerate accretor."""
+        if accretor.type in (0, 1, 2, 4):
             if mass_accretion_model == 'rotation dependent':
-                # Rotation-dependent accretion model.
-                # 旋转依赖模型
-                max_spin = 2 * np.pi * np.sqrt(stars[1 - i].mass * period_to_sep ** 3 / stars[1 - i].R ** 3)
-                stars[1 - i].mdot_mt = -min(1, 1 - stars[1 - i].spin / max_spin) * stars[i].mdot_mt
-            elif mass_accretion_model == 'half accretion':
-                # Half-accretion model.
-                # 一半吸积
-                stars[1 - i].mdot_mt = - stars[i].mdot_mt * 0.5
-            elif mass_accretion_model == 'thermal equilibrium':
-                # Thermal-equilibrium-limited accretion model.
-                # 热平衡限制模型
-                stars[1 - i].mdot_mt = -min(1, 10 * tau_mt / stars[1 - i].tau_kh) * stars[i].mdot_mt
-            else:
-                raise ValueError(
-                    "Unsupported mass_accretion_model. Expected one of: "
-                    "'rotation dependent', 'half accretion', 'thermal equilibrium'."
-                )
+                return (1. - accretor.spin_ratio()) * supply
+            if mass_accretion_model == 'half accretion':
+                return 0.5 * supply
+            if mass_accretion_model == 'thermal equilibrium':
+                return self._thermal_retention(donor, accretor, supply) * supply
+            raise ValueError('Unsupported mass_accretion_model')
+        if accretor.type >= 7 and donor.type >= 7:
+            return self._thermal_retention(donor, accretor, supply) * supply
+        return supply
 
-        elif stars[1 - i].type in {3, 5, 6}:
-            # In principle, giant accretors should rarely occur here. If they do, the convective envelope
-            # is assumed to retain all transferred material.
-            # 理论上不应该出现这种巨星吸积的情况, 如果有的话, 对流包层可以吸积所有物质
-            stars[1 - i].mdot_mt = - stars[i].mdot_mt
+    @staticmethod
+    def _wd_burning_limits(mass):
+        """Stable and critical H-burning rates in M_sun/yr (Wang 2018, eqs. 1–2)."""
+        stable = 2.93e-7 * (-mass ** 3 + 4.41 * mass ** 2 - 3.38 * mass + 0.84)
+        critical = 0.27e-7 * (mass ** 2 + 25.52 * mass - 9.02)
+        return stable, critical
 
-        elif stars[1 - i].type in {7, 8, 9}:
-            # Naked helium star secondary swells up to a core helium burning star or SAGB star
-            # unless the primary is also a helium star.
-            if stars[i].type >= 7:
-                stars[1 - i].mdot_mt = -min(1, 10 * tau_mt / stars[1 - i].tau_kh) * stars[i].mdot_mt
-            # The helium star is engulfed by a hydrogen-rich envelope and becomes a CHeB/TPAGB star.
-            # 氦星吞没在氢包层中成为CHeB/TPAGB star
-            else:
-                stars[1 - i].mdot_mt = - stars[i].mdot_mt
+    def _wd_hydrogen_accretion(self, wd, supply):
+        """Return retained rate, enhanced wind flag and envelope formation flag."""
+        stable, critical = self._wd_burning_limits(wd.mass)
+        if supply < stable:
+            return wd_nova_retention_fraction * supply, False, False
+        if supply <= critical:
+            return supply, False, False
+        if wd_supercritical_accretion_model == 'CE':
+            return supply, False, True
+        # At low masses the extrapolated upper limit can be negative or
+        # below the lower one. Neither wind model has a valid cap here.
+        if critical <= stable:
+            return wd_nova_retention_fraction * supply, False, False
+        if wd_supercritical_accretion_model == 'CE-wind':
+            return critical, True, False
+        if wd_supercritical_accretion_model == 'OTW':
+            return critical, False, False
+        raise ValueError('Unsupported wd_supercritical_accretion_model')
 
-                # If the accretion rate exceeds the wind mass-loss rate and the mass accreted within one Keplerian orbit
-                # is larger than 1e-4 of the stellar mass, treat the accretor as engulfed in the donor envelope
-                # and initiate common-envelope evolution.
-                # 如果吸积星的质量吸积率大于星风损失率, 且一个开普勒轨道周期内的质量吸积量大于1e-4恒星的质量, 
-                # 则认为恒星被吞没在伴星的包层中, 进入公共包层演化
-                if (stars[1 - i].mdot_mt + stars[1 - i].mdot_wind > 0. and 
-                    stars[1 - i].mdot_mt * self.period > 1e-4 * stars[1 - i].mass):
-                    # Evolve one timestep during which the transferred material builds up an envelope.
-                    # The helium star then becomes a CHeB/TPAGB star through accretion of H-rich material.
-                    # 考虑一个步长, 在此步长内转移过来的物质形成包层, 氦星通过吸积富氢物质变成CHeB/TPAGB
-                    self.save()
-                    self.dt = min(2 * self.dt, 0.005 * stars[i].mass / abs(stars[i].mdot_mt + stars[i].mdot_wind))
-                    self.update_time()
-                    self.update_step()
-                    mass_gain = max(0.001, stars[1 - i].mdot_mt * self.dt)
-                    stars[i].mass -= mass_gain
-
-                    # HeMS → CHeB
-                    if stars[1 - i].type == 7:
-                        stars[1 - i].type = 4
-                        stars[1 - i].M_core = stars[1 - i].mass
-                        stars[1 - i].mass += mass_gain
-                        age_frac = stars[1 - i].age / stars[1 - i].tm
-                        stars[1 - i].solve_initial_mass_CHeB(stars[1 - i].M_core, age_frac)
-                        stars[1 - i].StellarCal()
-                        stars[1 - i].StellarCal()
-                        if stars[1 - i].type == 3:
-                            stars[1 - i].age = stars[1 - i].tscls[1] + 1e-6 * (stars[1 - i].tscls[2] - stars[1 - i].tscls[1])
-                        else:
-                            stars[1 - i].age = stars[1 - i].tscls[2] + age_frac * stars[1 - i].tscls[3]
-                    # He-giant → TPAGB
-                    else:
-                        stars[1 - i].type = 6
-                        stars[1 - i].mass += stars[1 - i].mdot_mt * self.dt
-                        stars[1 - i].solve_initial_mass_TPAGB(stars[1 - i].M_core)
-                        stars[1 - i].StellarCal()
-                        stars[1 - i].age = stars[1 - i].tscls[13]
-
-                    # Update the accretor type.
-                    # 更新吸积星类型
-                    self.save()
-                    self.update_step()
-                    self.update_time(use_min_timestep=True)
-
-                    # Force the binary into common-envelope evolution.
-                    # 让双星进入公共包层演化
-                    stars[1 - i].StellarProp()
-                    stars[1 - i].R_mt = stars[1 - i].R
-                    self.CE_evolution(i)
-                    return
-
-        # White dwarf accreting H-rich material.
-        # 白矮星吸积富氢物质
-        elif stars[1 - i].type in {10, 11, 12} and stars[i].type <= 6:
-            # Lower accretion-rate limit for stable hydrogen burning (Wang B. 2018, doi:10.1088/1674-4527/18/5/49, Eq. 2).
-            # 稳定氢燃烧的最低吸积率
-            M_dot_stable = 2.93e-7 * (
-                    -stars[1 - i].mass ** 3 + 4.41 * stars[1 - i].mass ** 2 - 3.38 * stars[1 - i].mass + 0.84)
-            # Upper critical accretion rate for stable hydrogen burning (Wang B. 2018, doi:10.1088/1674-4527/18/5/49, Eq. 1).
-            # 稳定氢燃烧的最高临界吸积率
-            M_dot_crit = 0.27e-7 * (stars[1 - i].mass ** 2 + 25.52 * stars[1 - i].mass - 9.02)
-
-            # Accretion continues until a nova eruption; most of the accreted material is expelled,
-            # while the WD retains only a small fraction (Hurley et al. 2002, Eq. 66).
-            # 持续吸积直到新星爆发, 同时吹散大部分的吸积物质, 白矮星保留少量吸积物质
-            if abs(stars[i].mdot_mt) < M_dot_stable:
-                stars[1 - i].mdot_mt = - stars[i].mdot_mt * wd_nova_retention_fraction
-            
-            # Stable nuclear burning on the WD surface; this phase can appear as an X-ray source.
-            # 在白矮星表面稳定燃烧(X射线源)
-            elif M_dot_stable <= abs(stars[i].mdot_mt) <= M_dot_crit:
-                stars[1 - i].mdot_mt = - stars[i].mdot_mt
-            # Super-critical WD accretion. Available treatments include common-envelope evolution,
-            # optically thick wind, and common-envelope wind.
-            # 白矮星超临界吸积, 可选用模型: 公共包层、光学厚星风、CE星风
-            else:
-                # Specific orbital angular momentum carried away by the common-envelope wind
-                # (Cui et al. 2022, doi:10.1051/0004-6361/202141335, Eq. 11).
-                # 公共包层星风模型带走的比轨道角动量
-                if wd_supercritical_accretion_model == 'CE-wind':
-                    stars[1 - i].mdot_mt = M_dot_crit
-                    specific_angular_momentum = self.omega * (self.sep + 0.1 * self.sep) ** 2
-                # Optically thick wind model.
-                # 光学厚星风模型
-                elif wd_supercritical_accretion_model == 'OTW':
-                    stars[1 - i].mdot_mt = M_dot_crit
-                # Common-envelope model.
-                # 公共包层模型
-                elif wd_supercritical_accretion_model == 'CE':
-                    stars[1 - i].mdot_mt = - stars[i].mdot_mt
-                    self.save()
-
-                    # Evolve one timestep during which the WD accretes H-rich material and develops a giant-like envelope.
-                    # 考虑一个步长, 在此步长内白矮星通过吸积富氢物质变成巨星
-                    self.dt = min(2 * self.dt, 0.005 * stars[i].mass / abs(stars[i].mdot_mt + stars[i].mdot_wind))
-                    self.update_time()
-                    self.update_step()
-                    mass_gain = max(0.001, stars[1 - i].mdot_mt * self.dt)
-
-                    # The transferred material forms an envelope within one timestep.
-                    # 在一个步长内转移过来的物质形成包层
-                    stars[i].mass -= mass_gain
-                    stars[1 - i].mass += mass_gain
-
-                    # HeWD → GB
-                    if stars[1 - i].type == 10:
-                        stars[1 - i].type = 3
-                        stars[1 - i].solve_initial_mass_GB(stars[1 - i].M_core)
-                        stars[1 - i].StellarCal()
-                        stars[1 - i].age = stars[1 - i].tscls[1] + 1e-6 * (
-                                    stars[1 - i].tscls[2] - stars[1 - i].tscls[1])
-                    # COWD/ONeWD → TPAGB
-                    else:
-                        stars[1 - i].type = 6
-                        stars[1 - i].solve_initial_mass_TPAGB(stars[1 - i].M_core)
-                        stars[1 - i].StellarCal()
-                        stars[1 - i].age = stars[1 - i].tscls[13]
-
-                    # Force the binary into common-envelope evolution.
-                    # 让双星进入公共包层演化
-                    stars[1 - i].StellarProp()
-                    stars[1 - i].R_mt = stars[1 - i].R
-                    self.CE_evolution(i)
-                    return
-                else:
-                    raise ValueError(
-                        "Unsupported wd_supercritical_accretion_model. Expected one of: 'CE-wind', 'OTW', 'CE'."
-                    )
-
-        # He WD accreting He-rich material.
-        # 氦白矮星吸积富氦物质
-        elif stars[1 - i].type == 10 and stars[i].type in {7, 8, 9, 10}:
-            stars[1 - i].mdot_mt = - stars[i].mdot_mt * 0.5
-            # A He WD can grow by accreting He-rich material only up to 0.7 Msun;
-            # above this limit it is assumed to undergo a supernova.
-            # 氦白矮星只能吸积富氦物质达到0.7M_sun, 否则就会发生超新星
-            if stars[1 - i].mass > 0.7:
-                stars[1 - i].type = 15
-                stars[1 - i].mass = 0
-                stars[1 - i].event = 'Ia'
-                return
-
-        # CO WD accreting He/CO-rich material.
-        # 碳氧白矮星吸积富He/CO物质
-        elif stars[1 - i].type == 11 and stars[i].type in {7, 8, 9, 10, 11, 12}:
-            stars[1 - i].mdot_mt = - stars[i].mdot_mt * 0.5
-            # A CO WD can retain at most 0.15 Msun of He-rich material;
-            # above this limit it is assumed to undergo a Type Ia supernova.
-            # 碳氧白矮星只能吸积最多0.15M_sun的富氦物质, 否则就会发生Ia超新星
-            if stars[i].type < 11 and stars[1 - i].mass - stars[1 - i].mass0 > 0.15:
-                stars[1 - i].type = 15
-                stars[1 - i].mass = 0
-                stars[1 - i].event = 'Ia'
-                return
-
-        # ONe WD accreting He/CO-rich material.
-        # 氧氖白矮星吸积富He/CO物质
-        elif stars[1 - i].type == 12 and stars[i].type in {7, 8, 9, 10, 11, 12}:
-            stars[1 - i].mdot_mt = - stars[i].mdot_mt * 0.5
-            # If the ONe WD exceeds ecsn_core_mass_threshold, it will undergo AIC.
-            # This is not checked here explicitly, but is handled automatically through the single-star properties.
-            # 氧氖白矮星如果质量超过ecsn_core_mass_threshold, 会经历AIC, 但不在这检查, 而是通过单星类的属性自动判定
-
-        # The accretor is a neutron star or black hole.
-        # 吸积星为中子星/黑洞
-        else:
-            # Half of the transferred material is accreted.
-            # 一半吸积
-            stars[1 - i].mdot_mt = - stars[i].mdot_mt * 0.5
-
-        # Limit all accretion to the Eddington accretion rate.
-        # 将所有的吸积限定在爱丁顿吸积率
-        edd_limit = 2.08e-3 * mass_transfer_eddington_factor * (1 / (1 + stars[1 - i].zpars[11])) * stars[1 - i].R
-        stars[1 - i].mdot_mt = min(stars[1 - i].mdot_mt, edd_limit)
-
-        # Orbital angular-momentum loss caused by non-conservative mass transfer.
-        # 考虑由于物质转移不守恒导致的轨道角动量变化率
-        self.jdot_mt = (stars[i].mdot_mt + stars[1 - i].mdot_mt) * specific_angular_momentum
-
-        # Spin angular-momentum change of the donor caused by mass transfer.
-        # 考虑由于物质转移导致的donor星自旋角动量变化率
-        stars[i].jdot_mt = stars[i].mdot_mt * stars[i].spin * stars[i].R ** 2
-
-        # Spin angular-momentum change of the accretor caused by mass transfer.
-        # This depends on whether an accretion disk forms.
-        # Estimate r_min to decide whether an accretion disk forms around the accretor.
-        # 考虑由于物质转移导致的吸积星自旋角动量变化率, 和吸积盘的是否形成有关
-        # 计算rmin以确定在吸积星周围是否会形成吸积盘
-        rmin = 0.0425 * self.sep * (q[1 - i] * (1 + q[1 - i])) ** (1 / 4)
-        # An accretion disk forms.
-        # 存在吸积盘
-        if rmin > stars[1 - i].R:
-            # Alter spin of the degenerate secondary by assuming that material falls onto the star
-            # from the inner edge of a Keplerian accretion disk and that the system is in a steady state.
-            term = 2 * np.pi * np.sqrt(stars[1 - i].mass * stars[1 - i].R * period_to_sep ** 3)
-            stars[1 - i].jdot_mt = stars[1 - i].mdot_mt * term
-        # No accretion disk forms.
-        # 不存在吸积盘
-        else:
-            # Calculate the angular momentum of the transferred material by
-            # using the radius of the disk (see Ulrich & Burger) that would have formed if allowed.
-            rdisk = 1.7 * rmin
-            term = 2 * np.pi * np.sqrt(stars[1 - i].mass * rdisk * period_to_sep ** 3)
-            stars[1 - i].jdot_mt = stars[1 - i].mdot_mt * term
-
-        # Enforce angular-momentum conservation between stellar spin and orbital motion.
-        # This correction is independent of whether mass transfer is conservative.
-        # 考虑双星的自旋角动量和轨道角动量之间的守恒(和物质转移是否守恒无关)
-        self.jdot_mt = self.jdot_mt - stars[i].jdot_mt - stars[1 - i].jdot_mt
-
-    # ------------------------------------------------------------------------------------------------------------------
-    #                                  Stellar collision without common-envelope evolution
-    #                                               恒星碰撞(不经历CE演化)
-    # ------------------------------------------------------------------------------------------------------------------
-    # Stellar collisions usually occur during unstable mass transfer between stars without extended cores
-    # (MS/HeMS/WD/NS/BH), or when an eccentric binary overfills the Roche lobe near periastron.
-    # 恒星碰撞通常发生在无核恒星(MS/HeMS/WD/NS/BH)之间的不稳定物质转移或偏心轨道在近心点处充满洛希瓣
-    def collision(self, i):
-        # Record the binary properties before merger.
-        # 记录并合前双星参数
-        self.event = 'merge'
+    def _form_accretor_envelope(self, i):
+        """Transfer one common mass increment before entering the CE solver."""
+        donor, accretor = (self.star1, self.star2) if i == 0 else (self.star2, self.star1)
+        # During this short, conservative substep only the stream is active.
+        # Give the envelope seed time to accumulate at the supplied rate.
+        rate = accretor.mdot_mt
+        available = max(0., donor.mass - donor.M_core)
+        if rate <= 0. or available <= 0.:
+            return False
+        target = max(_ENVELOPE_SEED_MASS, 2. * self.dt * rate)
+        gain = min(available, _TRANSFER_MASS_FRACTION * min(donor.mass, accretor.mass), target)
+        # Keep the ordinary stream if a clock boundary intervenes.
+        previous_dt = self.dt
+        self.dt = gain / rate
+        self.limit_timestep()
+        if self.dt < gain / rate:
+            self.dt = previous_dt
+            return False
+        self.reset()
+        self.state = 'semidetached'
+        donor.mdot_mt, accretor.mdot_mt = -rate, rate
+        self.refresh()
         self.save()
+        self.update_time()
         self.update_step()
-        self.update_time(use_min_timestep=True)
+        donor.mass -= gain
+        accretor.mass += gain
+        self.reset()
+        self.state = 'semidetached'
+        self.update()
 
-        # Store the two stars in a list for compact indexing.
-        # 添加恒星列表, 方便调用
-        stars = [self.star1, self.star2]
-
-        # ******* Merger between two main-sequence-like stars *******
-        # ******* 两个主序之间的并合 *******
-        # MS + MS / HeMS + HeMS
-        if (stars[i].type <= 1 and stars[1 - i].type <= 1) or (stars[i].type == 7 and stars[1 - i].type == 7):
-            # Store the information needed to estimate the rejuvenated age.
-            # 记录信息以供新年龄的计算
-            age_frac = stars[i].age * stars[i].mass / stars[i].tm + stars[1 - i].age * stars[1 - i].mass / stars[
-                1 - i].tm
-            # Update the stellar type and mass after merger.
-            # 更新并合后的恒星类型/质量
-            stars[i].type = 1 if stars[i].type <= 1 else 7
-            stars[i].mass += stars[1 - i].mass
-            stars[i].mass0 = stars[i].mass
-            # Recalculate the stellar properties.
-            # 更新恒星参数
-            stars[i].StellarCal()
-            stars[i].age = 0.1 * stars[i].tm * age_frac / stars[i].mass
-            stars[i].StellarProp()
-
-        # MS + HeMS
-        elif stars[i].type <= 1 and stars[1 - i].type == 7:
-            stars[i].type = 4
-            stars[i].mass += stars[1 - i].mass
-            stars[i].M_core = stars[1 - i].mass
-            self.set_new_star(i)
-        
-        # HeMS + MS (massive helium MS star + extremely low-mass MS companion, which usually forms when α_CE is large.)
-        elif stars[i].type == 7 and stars[1 - i].type <= 1:
-            stars[i].type = 4
-            stars[i].mass += stars[1 - i].mass
-            stars[i].M_core = stars[i].mass
-            self.set_new_star(i)
-
-        # ******* Merger between a main-sequence-like star and a compact object *******
-        # ******* 主序与致密星之间的并合 *******
-        # MS + WD
-        elif stars[i].type <= 1 and stars[1 - i].type in {10, 11, 12}:
-            if stars[1 - i].type == 10:
-                stars[i].type = 3
-            else:
-                stars[i].type = 6
-            stars[i].mass += stars[1 - i].mass
-            stars[i].M_core = stars[1 - i].mass
-            self.set_new_star(i)
-        # HeMS + WD
-        elif stars[i].type == 7 and stars[1 - i].type in {10, 11, 12}:
-            if stars[1 - i].type == 10:
-                age_frac = stars[i].age * stars[i].mass / stars[i].tm
-                stars[i].type = 7
-                stars[i].mass += stars[1 - i].mass
-                stars[i].mass0 = stars[i].mass
-                stars[i].StellarCal()
-                stars[i].age = stars[i].tm * age_frac / stars[i].mass
-                stars[i].StellarProp()
-            else:
-                stars[i].type = 9
-                stars[i].mass += stars[1 - i].mass
-                stars[i].M_core = stars[1 - i].mass
-                self.set_new_star(i)
-        # MS/HeMS + NS/BH
-        elif stars[i].type in {0, 1, 7} and stars[1 - i].type in {13, 14}:
-            # The merger product is treated as an unstable Thorne-Zytkow-like object.
-            # It is assumed to eventually leave only the original NS/BH, without significant compact-object mass growth.
-            # 并合结果是一个不稳定的Thorne-Zytkow object, 最终只剩下中子星/黑洞, 假设致密星不会增加质量
-            stars[i].type = stars[1 - i].type
-            stars[i].mass = stars[1 - i].mass
-
-        # ******* Merger between two degenerate objects *******
-        # ******* 简并星之间的合并 *******
-        # NS/BH + NS/BH
-        elif stars[i].type in {13, 14} and stars[1 - i].type in {13, 14}:
-            # The merger remnant of a double-NS system may become a BH depending on the total mass.
-            # Such systems are associated with short gamma-ray bursts and gravitational-wave events.
-            # 双中子星系统并合后根据质量可能会成为黑洞, 对应的观测有短暴、引力波
-            mass_total = stars[i].mass + stars[1 - i].mass
-            stars[i].type = 13 if mass_total < max_ns_mass else 14
-            stars[i].mass = mass_total
-            stars[i].age = 0
-        # WD + NS/BH
-        elif stars[i].type in {10, 11, 12} and stars[1 - i].type in {13, 14}:
-            # After tidal disruption of a WD by an NS/BH, the material may form an accretion disk
-            # or be added to the compact-object mass. This channel may be related to long gamma-ray bursts.
-            # 白矮星潮汐瓦解之后, 如果存在吸积盘, 应该会进入吸积盘, 否则应该加到中子星黑洞质量上？有可能发生长伽马暴？
-            mass_total = stars[i].mass + stars[1 - i].mass
-            stars[i].type = 13 if mass_total < max_ns_mass else 14
-            stars[i].mass = mass_total
-            stars[i].age = 0
-        # WD + WD
-        elif stars[i].type in {10, 11, 12} and stars[1 - i].type in {10, 11, 12}:
-            if stars[i].type == 10 and stars[1 - i].type == 10:
-                # HeWD + HeWD
-                # Assume the energy released by ignition of the triple-alpha reaction
-                # is enough to destroy the star.
-                stars[i].type = 15
-                stars[i].mass = 0
-            elif stars[i].type == 10 and stars[1 - i].type in {11, 12}:
-                # HeWD + COWD/ONeWD
-                # Should be helium overflowing onto a CO or ONe core in which case the
-                # helium swells up to form a giant envelope so a HeGB star is formed.
-                # Allowance for the rare case of CO or ONe flowing onto He is made.
-                stars[i].type = 9
-                stars[i].mass += stars[1 - i].mass
-                stars[i].M_core = stars[1 - i].mass
-                self.set_new_star(i)
-            elif stars[i].type == 11 and stars[1 - i].type == 11:
-                # COWD + COWD
-                # Simply add the two WD masses, unless the remnant exceeds the Chandrasekhar mass and triggers a Type Ia SN.
-                # 简单的质量相加, 除非超过钱德拉塞卡质量发生Ia SN
-                stars[i].type = 11
-                stars[i].mass += stars[1 - i].mass
-                stars[i].age = 0
-            else:
-                # COWD/ONeWD + ONeWD
-                # Simply add the WD masses, unless the remnant exceeds the threshold for AIC.
-                # 简单的质量相加, 除非超过钱德拉塞卡质量进行AIC
-                stars[i].type = 12
-                stars[i].mass += stars[1 - i].mass
-                stars[i].age = 0
-        # No other collision type should occur.
-        # 不应该存在其他的并合
+        fraction = 0.
+        if accretor.type == 7:
+            fraction = min(1., accretor.age / accretor.t_ms)
+            accretor.type = 4
+            accretor.M_core = accretor.mass - gain
+        elif accretor.type == 10:
+            accretor.type = 3
         else:
-            raise ValueError(f'The collision type {stars[i].type} and {stars[1 - i].type} is not supported.')
+            accretor.type = 6
+        self.set_new_star(1 - i, fraction)
+        accretor.StellarProp()
+        if accretor.type == 15:
+            return True
+        accretor._refresh_surface()
+        self.CE_evolution(i)
+        return True
 
-        # Update the stellar properties after merger.
-        # 更新并合后的恒星参数
-        stars[i].StellarCal()
-        stars[i].StellarProp()
-
-        # Check whether the newly formed star immediately undergoes a supernova.
-        # 检查新恒星是否发生超新星爆炸
-        if stars[i].event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
-            stars[i].SN_kick()
-
-        stars[1 - i].type = 15
-        stars[1 - i].mass = 0
-        self.event = 'None'
-        self.process_disrupted_system()
-
-    # ------------------------------------------------------------------------------------------------------------------
-    #                                               Common-envelope evolution
-    #                                                     公共包层演化
-    # ------------------------------------------------------------------------------------------------------------------
-    def CE_evolution(self, i):
-        # Record the binary properties before CE evolution.
-        # 记录CE前双星参数
-        self.event = 'CE'
-        self.save()
-        self.update_step()
-        self.update_time(use_min_timestep=True)
-
-        # Store the two stars in a list for compact indexing.
-        # 添加恒星列表, 方便调用
-        stars = [self.star1, self.star2]
-
-        # If the donor is a main-sequence star and the companion is giant-like, swap the donor index.
-        # This covers rare cases such as mass transfer from a massive HeMS star to a low-mass HeHG companion.
-        # 若donor星为主序星, 伴星是类巨星, 需要转换下对象 (极少数情况主序向巨星转移物质, 比如大质量HeMS → 小质量HeHG)
-        if stars[i].type in {0, 1, 7}:
-            i = 1 - i
-
-        # If a WD fills its Roche lobe outside stable RLOF, it may be treated as a direct merger.
-        # 如果白矮星充满洛希瓣且非RLOF, 也直接并合
-        # if stars[i].type in {10, 11, 12}:
-        #     self.merge(i)
-        #     return
-        # print(stars[i].type, stars[i].mass, stars[1-i].type, stars[1-i].mass)
-
-        # Calculate the envelope binding energy of the donor.
-        # The donor is usually a giant, although rare MS-to-giant mass-transfer cases are also possible.
-        # 计算donor的包层结合能(通常为巨星, 极少数为主序星向巨星转移物质)
-        stars[i].cal_lambda()
-        ebindi = stars[i].mass * (stars[i].mass - stars[i].M_core) / (stars[i].lambda_bind * stars[i].R_mt)
-
-        # If the companion is also a giant, include its envelope binding energy as well.
-        # 如果伴星也是巨星, 加上伴星的包层结合能
-        if 2 <= stars[1 - i].type <= 9 and stars[1 - i].type != 7:
-            stars[1 - i].cal_lambda()
-            ebindi += stars[1 - i].mass * (stars[1 - i].mass - stars[1 - i].M_core) / (
-                    stars[1 - i].lambda_bind * stars[1 - i].R_mt)
-
-        # Initial orbital energy.
-        # 计算初始轨道能
-        eorbi = stars[i].mass * stars[1 - i].mass / (2 * self.sep)
-
-        # Eccentric-orbit correction inherited from the BSE treatment.
-        # The physical role of this step should be checked further.
-        # 考虑偏心轨道【我不明白这一步及后续的意义】
-        ecirc = eorbi / (1 - self.ecc ** 2)
-
-        # Final orbital energy if the envelope is successfully ejected.
-        # 计算没有合并的最终轨道能量
-        eorbf = eorbi + ebindi / ce_alpha
-
-        # Donor mass and radius after CE envelope removal.
-        # CE后的主星质量/半径
-        stars[i].mass = stars[i].M_core
-        stars[i].R = stars[i].R_mt = stars[i].R_core  # 这里修改stars[i].R_mt的原因是为了下一步获得正常的R/R_rl
-
-        # Post-CE orbital separation and companion properties.
-        # Companion is a main-sequence-like star or a compact object.
-        # CE后的轨道间距和伴星质量/半径
-        # 如果伴星是主序星/致密星
-        if stars[1 - i].type in {0, 1, 7} or stars[1 - i].type >= 10:
-            self.sep = stars[i].M_core * stars[1 - i].mass / (2 * eorbf)
-        # Companion is also a giant; remove its envelope as well.
-        # 如果伴星是巨星
+    def _transfer_angular_momentum(self, donor, accretor, enhanced_wind):
+        """Subtract the escaped angular momentum and the two stellar spin torques."""
+        if enhanced_wind:
+            # Cui et al. (2022), eq. 11, for the common-envelope wind.
+            specific_j = self.omega * (self.sep + 0.1 * self.sep) ** 2
         else:
-            self.sep = stars[i].M_core * stars[1 - i].M_core / (2 * eorbf)
-            stars[1 - i].mass = stars[1 - i].M_core
-            stars[1 - i].R = stars[1 - i].R_mt = stars[1 - i].R_core
+            specific_j = (self.omega * self.sep ** 2 * np.sqrt(1. - self.ecc ** 2)
+                          * donor.mass ** 2 / self.totalmass ** 2)
+        donor.jdot_mt = donor.mdot_mt * donor.spin * donor.R ** 2
+        q = accretor.mass / donor.mass
+        r_min = 0.0425 * self.sep * (q * (1. + q)) ** 0.25
+        # Disk accretion uses the surface. Direct impact uses the radius
+        # of the disk that would have formed (Ulrich & Burger).
+        radius = accretor.R if r_min > accretor.R else 1.7 * r_min
+        accretor.jdot_mt = accretor.mdot_mt * (2 * np.pi * np.sqrt(accretor.mass * radius * period_to_sep ** 3))
+        self.jdot_mt = ((donor.mdot_mt + accretor.mdot_mt) * specific_j
+                        - donor.jdot_mt - accretor.jdot_mt)
 
-        # Recalculate the Roche-lobe radii and check whether either stellar core still overfills its Roche lobe.
-        # 计算双星的洛希瓣半径, 同时检查恒星核是否有充满洛希瓣的情况
-        self.cal_radius_rochelobe()
-
-        # Decide whether an HG donor is allowed to survive CE evolution.
-        # 是否允许 HG donor 离开CE
-        if stars[i].type == 2 and not ce_allow_hg_survival:
-            self.CE_merge(i, ebindi, eorbi)
+    def RLOF(self, i):
+        """Resolve stable transfer and its spin and orbital torques for donor i."""
+        donor, accretor = (self.star1, self.star2) if i == 0 else (self.star2, self.star1)
+        filling = self._periastron_filling(donor)
+        if filling < 1.:
+            return
+        self.state = 'semidetached'
+        supply = self._donor_transfer_rate(donor, filling)
+        donor.mdot_mt = -supply
+        if supply == 0.:
             return
 
-        # CE merge
-        if stars[i].R / stars[i].R_rl >= 1 or stars[1 - i].R / stars[1 - i].R_rl >= 1:
-            self.CE_merge(i, ebindi, eorbi)
-        # CE survive
+        enhanced_wind = False
+        envelope = False
+        if accretor.type <= 9:
+            rate = self._stellar_accretion_rate(donor, accretor, supply)
+            if accretor.type >= 7 and donor.type <= 6:
+                envelope = (rate + accretor.mdot_wind > 0. and rate * self.period > 1.e-4 * accretor.mass)
+        elif accretor.type <= 12 and donor.type <= 6:
+            rate, enhanced_wind, envelope = self._wd_hydrogen_accretion(accretor, supply)
         else:
-            # Eccentricity correction after CE survival, inherited from the BSE treatment.
-            # This prescription should be revisited if the CE treatment is updated.
-            # 如前所述, 我不明白这里的意义
-            if eorbf < ecirc:
-                self.ecc = np.sqrt(1 - eorbf / ecirc)
-            else:
-                self.ecc = 0
+            # Degenerate transfer, helium-rich transfer or an NS/BH accretor.
+            rate = 0.5 * supply
 
-            # Update orbital period, angular frequency, and orbital angular momentum.
-            # 更新轨道周期/角频率/角动量
-            self.totalmass = stars[i].mass + stars[1 - i].mass
-            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5
-            self.omega = 2 * np.pi / self.period
-            reduced_mass = self.star1.mass * self.star2.mass / self.totalmass
-            self.jorb = reduced_mass * self.omega * self.sep ** 2 * np.sqrt(1 - self.ecc ** 2)
+        if envelope:
+            accretor.mdot_mt = rate
+            if self._form_accretor_envelope(i):
+                return
 
-            # Update stellar properties after CE evolution.
-            # 更新CE演化后的恒星参数
-            for star in stars:
-                star.StellarCal()
-                star.StellarProp()
-                # Use the physical radius for subsequent spin calculations.
-                # 由于要计算后续自旋, 需设置真实半径
-                if star.type <= 9:
-                    star.R_mt = star.R
-                    star.R = min(star.R, star.R_rl) if star.R_rl > 0 else star.R
-                else:
-                    star.R_mt = star.R
-
-            # Update stellar spins, assuming spin-orbit synchronization after CE.
-            # 更新自旋 (假设CE后自转与公转耦合)
-            stars[i].spin = stars[1 - i].spin = self.omega
-            stars[i].cal_jspin()
-            stars[1 - i].cal_jspin()
-
-            # If a supernova occurs after CE, apply the natal kick to the binary orbit.
-            # 如果发生超新星爆炸, 考虑natal kick对轨道的影响
-            if self.star1.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
-                self.star1.SN_kick()
-            if self.star2.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
-                self.star2.SN_kick()
-            self.check_SN()
+        # Preserve the existing POPKIN Eddington normalization and composition.
+        edd_limit = 2.08e-3 * mass_transfer_eddington_factor * (1 / (1 + accretor.zpars[11])) * accretor.R
+        accretor.mdot_mt = max(0., min(supply, rate, edd_limit))
+        if (accretor.type in (10, 11) and 7 <= donor.type <= 10 and accretor.mdot_mt > 0.
+                and accretor.mass >= self._helium_ignition_mass(accretor)):
+            accretor._type_ia()
+            return
+        self._transfer_angular_momentum(donor, accretor, enhanced_wind)
 
     # ------------------------------------------------------------------------------------------------------------------
-    #                                           Binary merger during CE evolution
-    #                                                   双星在CE中并合
+    #                                      Direct collisions and common envelopes
     # ------------------------------------------------------------------------------------------------------------------
-    def CE_merge(self, i, ebindi, eorbi):
-        # Store the two stars and mass ratios in lists for compact indexing.
-        # 添加恒星/质量比列表, 方便调用
-        stars = [self.star1, self.star2]
-        q = [self.q1, self.q2]
+    def _begin_interaction(self, event):
+        """Save the two progenitors. Their secular rates end at contact."""
+        self.event = event
+        self.save()
+        self.update_step()
+        self.update_time(use_min_timestep=True)
+        self.reset()
 
-        # If the companion is an NS/BH, assume it does not accrete any envelope or core material.
-        # The merger product is treated as an unstable Thorne-Zytkow-like object.
-        # 如果是中子星/黑洞, 不吸收任何物质(包层、巨星核), 演化成不稳定TZO
-        if stars[1 - i].type in {13, 14}:
-            stars[i].type = stars[1 - i].type
-            stars[i].mass = stars[1 - i].mass
-            stars[i].age = 0
+    @staticmethod
+    def _burnt_helium(star):
+        """Processed core mass for the CHeB merger age (Hurley et al. 2002, eq. 82)."""
+        if star.type in (6, 8, 9, 11, 12):
+            return star.M_core
+        if star.type == 7:
+            return star.mass * min(1., max(0., star.age / star.t_ms))
+        if star.type in (4, 5):
+            # The reference endpoint for this mixing prescription is the
+            # first thermal pulse, even for a progenitor still burning core He.
+            duration = star.tscls[13] - star.tscls[2]
+            if duration <= 0.:
+                raise ValueError('Invalid helium-burning interval for a merger')
+            progress = (star.age - star.tscls[2]) / duration
+            return star.M_core * min(1., max(0., progress))
+        return 0.
+
+    def collision(self, i):
+        """Direct merger of two stars without giant envelopes. Keep the product in slot i."""
+        product, other = (self.star1, self.star2) if i == 0 else (self.star2, self.star1)
+        # Use stellar type to assign physical roles, independently of the
+        # deeper overflow that selected the output slot.
+        first, second = (product, other) if product.type <= other.type else (other, product)
+        low, high = first.type, second.type
+        total = first.mass + second.mass
+        self._begin_interaction('merge')
+
+        if high <= 1 or (low == 7 and high == 7):
+            # Eq. 80, with the individual MS or HeMS lifetimes.
+            burnt = first.mass * first.age / first.t_ms + second.mass * second.age / second.t_ms
+            product.type = 7 if low == 7 else 1
+            product.mass0 = product.mass = total
+            product.StellarCal()
+            product.age = 0.1 * product.t_ms * burnt / total
+        elif high >= 13:
+            if low <= 1 or low == 7:
+                # The NS/BH survives without accreting the main-sequence envelope.
+                product.type, product.mass = high, second.mass
+                product.age, product.jspin = second.age, second.jspin
+            else:
+                # Preserve the POPKIN compact-merger prescription. A pre-existing
+                # black hole cannot become a neutron star.
+                product.type = 14 if high == 14 or total > max_ns_mass else 13
+                product.mass, product.age = total, 0.
+            product.mass0 = product.mass
+            product.StellarCal()
+        elif low == 10 and high == 10:
+            # Triple-alpha ignition destroys both He WDs.
+            product.type = 15
+            product.StellarCal()
+        elif low >= 11:
+            # CO+CO or an ONe WD with a CO/ONe WD. StellarProp checks Ia/AIC.
+            product.type = high
+            product.mass0 = product.mass = total
+            product.age = 0.
+            product.StellarCal()
+        elif low == 7 and high == 10:
+            # Eq. 81. The He WD contributes unburnt helium.
+            burnt = self._burnt_helium(first)
+            product.type = 7
+            product.mass0 = product.mass = total
+            product.StellarCal()
+            product.age = product.t_ms * burnt / total
         else:
-            # Estimate the total mass of the merger product from the remaining binding energy
-            # and the giant mass-radius relation. A limitation here is that the same binding-energy
-            # parameter is effectively assumed for all giant envelopes.
-            # 下面计算并合后的总质量, 整体思路是计算剩余的结合能+巨星质量-半径关系, 不过这里的不足之处在于假设所有巨星的结合能参数一样
+            # The He star or the more evolved WD becomes the core. Read its
+            # mass and age before assigning any product fields (possible alias).
+            core = second.mass
+            fraction = self._burnt_helium(second) / core if high == 7 else 0.
+            product.type = _MERGER_TYPE[low, high]
+            product.mass, product.M_core = total, core
+            self.set_new_star(i, fraction)
 
-            # First estimate the binding energy immediately before merger from the orbital-energy change
-            # at the point where one of the stellar cores just fills its Roche lobe.
-            # 首先通过并合前(当某个核恰好充满洛希瓣时)轨道能的变化量计算并合前一刻的结合能
-            sep_f = max(stars[i].R / self.rl_ratio(q[i]), stars[1 - i].R / self.rl_ratio(q[1 - i]))
-            ebindf = ebindi + ce_alpha * (eorbi - stars[i].mass * stars[1 - i].mass / (2 * sep_f))
-            total_mass_before = self.data[self.step - 1]['m1'] + self.data[self.step - 1]['m2']
+        self._finish_merger(i, 'None')
 
-            # Determine the core mass of the newly formed star.
-            # 确定新核的质量
-            if stars[i].type <= 6 and stars[1 - i].type <= 1:
-                core_new = stars[i].mass
-            elif stars[i].type in {8, 9} and stars[1 - i].type <= 1:
-                if i == 0:
-                    core_new = self.data[self.step - 1]['mc1']
-                else:
-                    core_new = self.data[self.step - 1]['mc2']
-            elif stars[i].type in {8, 9} and stars[1 - i].type == 7:
-                core_new = stars[i].mass
+    def _finish_merger(self, i, event):
+        """Store the actual product on the first disrupted row, before isolated evolution."""
+        product, other = (self.star1, self.star2) if i == 0 else (self.star2, self.star1)
+        other.type = 15
+        other.StellarProp_Massless_remnant()
+        product.R_rl = -1.
+        product.StellarProp()
+        if product.type != 15:
+            product._refresh_surface()
+            # Retain the existing spin angular momentum up to break-up.
+            # No preceding wind or tidal torque acts during the merger.
+            product._update_spin()
+        if product.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
+            product.SN_kick()
+            # Only one object remains. Its kick goes directly to its
+            # Galactic trajectory, without a second two-body calculation.
+            if i == 0:
+                self.v1_offset[:] = product.v_kick
             else:
-                core_new = stars[i].mass + stars[1 - i].mass
-            # print(total_mass_before, self.data[self.step - 1]['m1'], self.data[self.step - 1]['m2'], core_new)
-            # print('CE前的结合能', ebindi)
-            # print('并合前的结合能', ebindf)
-            # print('CE前的轨道能', eorbi)
-            # print('并合前的轨道能', stars[i].mass * stars[1 - i].mass / (2 * sep_f))
-            # print('并合前的轨道间距', sep_f)
-            # print('并合前的总质量', total_mass_before)
-            # print('并合前的核质量', core_new)
-
-            # Solve for the total mass after merger using Newton's method following Eq. 77 of Hurley et al. (2002).
-            # 下面用牛顿法求解并合后总质量
-            const = ebindf / ebindi * total_mass_before ** (1 + stars[i].zpars[7]) * (total_mass_before - core_new)
-            Mf = self.solve_merging_mass(a=stars[i].zpars[7], b=core_new, c=const, initial_guess=core_new)
-            # try:
-            #     const = ebindf / ebindi * total_mass_before ** (1 + stars[i].zpars[7]) * (total_mass_before - core_new)
-            #     Mf = self.solve_merging_mass(a=stars[i].zpars[7], b=core_new, c=const, initial_guess=core_new)
-            # except Exception as e:
-            #     print(f"Error: {e}")
-            #     print(stars[i].zpars[7], core_new, const)
-            #     print('偏心率:', self.data[0]['ecc'], '周期:', self.data[0]['period'],
-            #           '恒星1质量:', self.data[0]['m1'], '恒星2质量:', self.data[0]['m2'],
-            #           '恒星1类型:', self.data[0]['type1'], '恒星2类型:', self.data[0]['type2'])
-
-            # Mass and core mass of the newly formed star.
-            # 新恒星的质量/核质量
-            stars[i].mass = Mf
-            stars[i].M_core = core_new
-
-            # Determine the initial mass and age of the newly formed star.
-            # 确定新恒星的初始质量和年龄
-            if stars[i].type in {2, 3, 4, 5, 6} and stars[1 - i].type <= 1:
-                # A main-sequence star is absorbed into the envelope of the giant.
-                # In this case the stellar type, initial mass, and age of the giant remnant are left unchanged.
-                # 主序星成为巨星包层的一部分, 新恒星的类型/初始质量/年龄无需更改
-                pass
-            elif stars[i].type in {8, 9} and stars[1 - i].type == 7:
-                # Similarly, a helium main-sequence star is absorbed into the envelope of a helium giant.
-                # 和上面一样, 氦主序成为氦巨星包层的一部分
-                pass
-            elif stars[i].type in {8, 9} and stars[1 - i].type <= 1:
-                # Helium giant + H-rich main-sequence star -> TPAGB.
-                # For this contact merger, assume no mass is lost.
-                # 氦巨星 + 氢主序 → TPAGB, 考虑相接双星并合不损失质量
-                stars[i].type = 6
-                stars[i].mass = total_mass_before
-                self.set_new_star(i)
-            elif stars[i].type in {8, 9} and stars[1 - i].type == 10:
-                stars[i].type = 7
-                stars[i].mass0 = stars[i].mass
-                stars[i].StellarCal()
-                stars[i].age = stars[i].tm * (stars[i].M_core - stars[1 - i].mass) / stars[i].M_core
-                stars[i].StellarProp()
-            else:
-                # Determine the stellar type of the merger product from the merger matrix.
-                # 根据并合矩阵确定新恒星的类型
-                stars[i].type = self.ktype[stars[1 - i].type, stars[i].type]
-                self.set_new_star(i)
-
-        stars[i].StellarCal()
-        stars[i].StellarProp()
-
-        if stars[i].event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
-            stars[i].SN_kick()
-
-        stars[1 - i].type = 15
-        stars[1 - i].mass = 0
-        self.event = 'merge'
+                self.v2_offset[:] = product.v_kick
+        self.totalmass = product.mass
+        self.event = event
         self.process_disrupted_system()
 
-        # The post-merger stellar spin could be tied to the orbital period just before merger,
-        # when one of the cores fills its Roche lobe.
-        # 假设并合后的恒星自旋周期 = 并合前一刻(有核充满洛希瓣)的轨道周期
-        # period = sep_to_period * (sep_f ** 3 / core_new) ** 0.5
-        # omega = 2 * np.pi / period
+    @staticmethod
+    def _has_giant_envelope(star):
+        return 2 <= star.type <= 9 and star.type != 7
 
-    # ------------------------------------------------------------------------------------------------------------------
-    #                                  Set the age and initial mass of a merger product
-    #                                              确定并合后新恒星的年龄和初始质量
-    # ------------------------------------------------------------------------------------------------------------------
-    def set_new_star(self, i):
-        star = [self.star1, self.star2][i]
-        # Giant branch: for convenience, place the star at the base of the giant branch
-        # and solve for a consistent initial mass.
-        # 巨星分支, 为了方便, 将演化时刻定格在BGB, 寻找合适的初始质量
+    def _ce_component(self, star):
+        """Mass, contact radius and positive binding energy in units with G = 1."""
+        if not self._has_giant_envelope(star):
+            return star.mass, star.R_mt if star.R_mt > 0. else star.R, 0.
+        star.cal_lambda()
+        if not (0. < star.lambda_bind < np.inf and star.R_mt > 0. and 0. < star.M_core <= star.mass):
+            raise ValueError('Invalid giant structure or binding parameter at CE onset')
+        energy = star.mass * (star.mass - star.M_core) / (star.lambda_bind * star.R_mt)
+        return star.M_core, star.R_core, energy
+
+    @staticmethod
+    def _ce_eccentricity(ecc, initial_energy, final_energy):
+        """POPKIN residual eccentricity using positive orbital binding energies."""
+        # At fixed masses and J, circularization would give a_circ=a*(1-e^2).
+        # The inherited prescription retains some eccentricity if the final
+        # binding energy falls short of that reference. Mass changes make
+        # this an energy prescription, not a conservation law for J.
+        circular_energy = initial_energy / (1. - ecc ** 2)
+        if final_energy >= circular_energy:
+            return 0.
+        return min(ecc, np.sqrt(1. - final_energy / circular_energy))
+
+    def CE_evolution(self, i):
+        """Compare energy-limited envelope ejection with core contact at periastron."""
+        donor, other = (self.star1, self.star2) if i == 0 else (self.star2, self.star1)
+        if not self._has_giant_envelope(donor):
+            if not self._has_giant_envelope(other):
+                # A trial envelope may immediately strip back to a compact
+                # star. There is no giant envelope to eject in this case.
+                self.state = 'detached'
+                return
+            i = 1 - i
+            donor, other = other, donor
+
+        self._begin_interaction('CE')
+        m1, r1, binding1 = self._ce_component(donor)
+        m2, r2, binding2 = self._ce_component(other)
+        binding = binding1 + binding2
+        # POPKIN uses both full initial masses and the initial semi-major
+        # axis here. Only the exposed masses enter the final orbit.
+        initial = donor.mass * other.mass / (2. * self.sep)
+        final = initial + binding / ce_alpha
+        separation = m1 * m2 / (2. * final)
+        eccentricity = self._ce_eccentricity(self.ecc, initial, final)
+        contact = max(r1 / self.rl_ratio(m1 / m2), r2 / self.rl_ratio(m2 / m1))
+        if (donor.type == 2 and not ce_allow_hg_survival) or separation * (1. - eccentricity) <= contact:
+            # For a residual eccentricity, contact fixes the periastron,
+            # whereas the orbital energy uses the corresponding semi-major axis.
+            at_contact = m1 * m2 * (1. - eccentricity) / (2. * contact)
+            remaining = binding - ce_alpha * (at_contact - initial)
+            self.CE_merge(i, binding, remaining)
+            return
+
+        donor.mass, other.mass = m1, m2
+        self.sep, self.ecc = separation, eccentricity
+        self.totalmass = m1 + m2
+        self._refresh_orbit()
+        self.jorb = self._set_jorb()
+        self.event = 'CE'
+        for star in (self.star1, self.star2):
+            star.StellarCal()
+            star.StellarProp()
+            if star.type == 15:
+                continue
+            star._refresh_surface()
+            star.spin = min(self.omega, star.critical_spin())
+            star.cal_jspin()
+            if star.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
+                star.SN_kick()
+        self.check_SN()
+
+    def CE_merge(self, i, binding, remaining):
+        """Choose the core, retained envelope and evolutionary age from intact progenitors."""
+        donor, other = (self.star1, self.star2) if i == 0 else (self.star2, self.star1)
+        if other.type in (13, 14):
+            donor.type, donor.mass = other.type, other.mass
+            donor.mass0 = donor.mass
+            donor.age, donor.jspin = other.age, other.jspin
+            donor.StellarCal()
+        else:
+            total = donor.mass + other.mass
+            core = donor.M_core + other.M_core
+            if other.type == 7 and donor.type <= 6:
+                core += other.mass
+            # A hydrogen MS star mixes into the envelope. A HeMS star
+            # likewise leaves the CO core of a helium giant intact.
+            keep_track = ((donor.type <= 6 and other.type <= 1)
+                          or (donor.type in (8, 9) and other.type == 7))
+            merged_type = _MERGER_TYPE[donor.type, other.type]
+            if merged_type == 4 and not keep_track:
+                fraction = (self._burnt_helium(donor) + self._burnt_helium(other)) / core
+            else:
+                fraction = 0.
+
+            if donor.type in (8, 9) and other.type <= 1:
+                # Preserve POPKIN's conservative He giant + hydrogen MS channel.
+                donor.mass = total
+            else:
+                retained = remaining / binding if binding > 0. else 1.
+                donor.mass = self.solve_merging_mass(total, core, retained, donor.zpars[7])
+
+            if keep_track:
+                # An MS companion adds envelope material only. Keep the HG
+                # core on this track when isolated evolution resumes.
+                donor._hg_envelope_merger = donor.type == 2
+                donor.StellarCal()
+            elif merged_type == 7:
+                # He giant + He WD (eq. 79).
+                progress = donor.M_core / core
+                donor.type, donor.mass0 = 7, donor.mass
+                donor.StellarCal()
+                donor.age = progress * donor.t_ms
+            else:
+                donor.M_core, donor.type = core, merged_type
+                self.set_new_star(i, fraction)
+        self._finish_merger(i, 'merge')
+
+    @staticmethod
+    def solve_merging_mass(total, core, binding_fraction, exponent):
+        """Solve Hurley et al. (2002), eq. 77 for the retained envelope fraction."""
+        if not (0. <= core <= total and 0. < total < np.inf and -1. < exponent < np.inf
+                and np.isfinite(binding_fraction)):
+            raise ValueError('Invalid masses or radius exponent for CE merger')
+        if binding_fraction >= 1. or core == total:
+            return total
+        if binding_fraction <= 0.:
+            return core
+        # f * (Mc/M + f*Menv/M)^(1+x) = Ebind,f / Ebind,i
+        # The left side is increasing and convex on [0, 1]. Newton steps
+        # starting at full retention stay above the root in exact arithmetic.
+        envelope = total - core
+        power = 1. + exponent
+        lower, upper = 0., 1.
+        f = 1.
+        for _ in range(64):
+            mass = core + f * envelope
+            scale = (mass / total) ** power
+            residual = f * scale - binding_fraction
+            if abs(residual) <= 1.e-13 * binding_fraction or upper - lower <= 1.e-14:
+                return min(total, mass)
+            if residual > 0.:
+                upper = f
+            else:
+                lower = f
+            slope = scale * (1. + power * f * envelope / mass)
+            trial = f - residual / slope
+            f = trial if lower < trial < upper else 0.5 * (lower + upper)
+        raise ValueError('CE merger mass did not converge')
+
+    def set_new_star(self, i, helium_fraction=0.):
+        """Reconstruct the effective track and age before evaluating the new giant."""
+        star = self.star1 if i == 0 else self.star2
         if star.type == 3:
             star.solve_initial_mass_GB(star.M_core)
             star.StellarCal()
-            star.age = star.tscls[1] + 1e-6 * (star.tscls[2] - star.tscls[1])
             if star.type == 4:
                 star.age = star.tscls[2]
-        # Core-helium-burning phase.
-        # 氦核燃烧阶段
+            else:
+                star.age = star.tscls[1] + 1.e-6 * (star.tscls[2] - star.tscls[1])
         elif star.type == 4:
-            # For a newly formed CHeB star, estimate its fractional evolutionary age
-            # from the burning progress of the two progenitor stars before merger.
-            # 对于新的CHeB恒星, 需要知道并合前两个恒星各自的燃烧程度, 以此确定新恒星的年龄比例
-            age_frac = 0
-            stars = [self.star1, self.star2]
-            type_before = [self.data[self.step - 1]['type1'], self.data[self.step - 1]['type2']]
-            mass_before = [self.data[self.step - 1]['m1'], self.data[self.step - 1]['m2']]
-            M_core_before = [self.data[self.step - 1]['mc1'], self.data[self.step - 1]['mc2']]
-            for j in range(2):
-                if type_before[j] in {6, 8, 9, 11, 12}:
-                    age_frac += M_core_before[j]
-                elif type_before[j] in {4, 5}:
-                    age_frac += (stars[j].age - stars[j].tscls[2]) / (stars[j].tscls[13] - stars[j].tscls[2]) * \
-                                M_core_before[j]
-                elif type_before[j] == 7:
-                    age_frac += stars[j].age / stars[j].tm * mass_before[j]
-                else:
-                    pass
-            age_frac /= star.M_core
-            if age_frac < 0 or age_frac > 1:
+            if not 0. <= helium_fraction <= 1.:
                 raise ValueError('Age fraction of CHeB star must be between 0 and 1.')
-            star.solve_initial_mass_CHeB(star.M_core, age_frac)
+            star.solve_initial_mass_CHeB(star.M_core, helium_fraction)
             star.StellarCal()
             if star.type == 3:
-                star.age = star.tscls[1] + 1e-6 * (star.tscls[2] - star.tscls[1])
+                star.age = star.tscls[1] + 1.e-6 * (star.tscls[2] - star.tscls[1])
             else:
-                star.age = star.tscls[2] + age_frac * star.tscls[3]
-        # EAGB star.
-        # EAGB恒星
+                star.age = star.tscls[2] + helium_fraction * star.tscls[3]
         elif star.type == 5:
             star.solve_initial_mass_EAGB(star.M_core)
             star.StellarCal()
             star.age = star.tscls[2] + star.tscls[3]
-        # TPAGB star.
-        # TPAGB恒星
         elif star.type == 6:
             star.solve_initial_mass_TPAGB(star.M_core)
             star.StellarCal()
             star.age = star.tscls[13]
-        # Helium giant.
-        # 氦巨星
-        elif star.type == 8 or star.type == 9:
+        elif star.type in (8, 9):
             star.solve_initial_mass_HeGB(star.M_core)
             star.StellarCal()
             star.age = star.tscls[1]
         else:
-            raise ValueError(
-                "Unsupported merged-star type. Expected one of: 3, 4, 5, 6, 8, 9."
-            )
+            raise ValueError('Expected a giant of type 3, 4, 5, 6, 8 or 9')
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                             Check for supernova events
     #                                                 检查是否发生超新星爆炸
     # ------------------------------------------------------------------------------------------------------------------
+    def _pre_sn_mass(self, star):
+        if star.event == 'None':
+            return star.mass
+        if 0. < star.mass_pre_sn < np.inf:
+            return star.mass_pre_sn
+        if self.step > 0 and star.data[self.step - 1]['mass'] > 0.:
+            return star.data[self.step - 1]['mass']
+        raise ValueError('An explosion requires the pre-supernova mass')
+
     def check_SN(self):
+        """Apply all simultaneous mass changes and kicks at one common orbital phase."""
         if self.star1.event == 'None' and self.star2.event == 'None':
             return
-        if self.star1.event in ('Ia', 'PISN') or self.star2.event in ('Ia', 'PISN'):
-            self.process_massless_SN()
+        self.star1._clear_rates()
+        self.star2._clear_rates()
+        self._clear_orbital_rates()
+        self.totalmass = self.star1.mass + self.star2.mass
+        if self.totalmass == 0.:
+            self.event = 'disrupt'
+            self.process_disrupted_system()
             return
 
-        sn_events = ('AIC', 'ECSN', 'CCSN', 'PPISN')
-        star1_explodes = self.star1.event in sn_events
-        star2_explodes = self.star2.event in sn_events
-
-        # If both stars explode in the same timestep, apply both mass changes
-        # and kicks together at one orbital phase.
-        if star1_explodes and star2_explodes:
-            self.supernova_in_binary(self.star1, self.star2, simultaneous=True)
-        # Star 1 undergoes a supernova.
-        elif star1_explodes:
-            self.supernova_in_binary(self.star1, self.star2)
-        # Star 2 undergoes a supernova.
-        elif star2_explodes:
-            self.supernova_in_binary(self.star2, self.star1)
-
-    # ------------------------------------------------------------------------------------------------------------------
-    #                                      Effect of supernovae on the binary orbit
-    #                                                 超新星对双星轨道的影响
-    # ------------------------------------------------------------------------------------------------------------------
-    def supernova_in_binary(self, star1, star2, simultaneous=False):
-        star1_mass_old = star1.mass_pre_sn
-        if not np.isfinite(star1_mass_old) or star1_mass_old <= 0:
-            star1_mass_old = star1.data[self.step - 1]['mass']
-
-        star2_mass_old = star2.mass
-        kick2 = None
-        if simultaneous:
-            star2_mass_old = star2.mass_pre_sn
-            if not np.isfinite(star2_mass_old) or star2_mass_old <= 0:
-                star2_mass_old = star2.data[self.step - 1]['mass']
-            kick2 = star2.v_kick
-
+        # The local +x axis points from companion to exploder. For two
+        # simultaneous explosions star 1 defines +x, including Ia/PISN.
+        reverse = self.star1.event == 'None'
+        first, second = (self.star2, self.star1) if reverse else (self.star1, self.star2)
         result = post_supernova_orbit(
-            a=self.sep,
-            ecc=self.ecc,
-            m1_pre=star1_mass_old,
-            m2_pre=star2_mass_old,
-            m1_post=star1.mass,
-            m2_post=star2.mass,
-            kick=star1.v_kick,
-            kick2=kick2,
+            a=self.sep, ecc=self.ecc,
+            m1_pre=self._pre_sn_mass(first), m2_pre=self._pre_sn_mass(second),
+            m1_post=first.mass, m2_post=second.mass, kick=first.v_kick,
+            kick2=second.v_kick if second.event != 'None' else None,
         )
-
-        state, a, ecc, h_orbit, closest_approach, vc_offset, v1_runaway, v2_runaway, radial_motion = result
-
-        # Binary still bound (any post-SN periastron overflow will be handled by check_overfill() in next step)
+        state, axis, eccentricity, _, _, recoil, v1, v2, _ = result
         if state == 'bound':
-            self.jorb = h_orbit
-            self.sep = a
-            self.ecc = ecc
-            self.totalmass = star1.mass + star2.mass
-            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5
-            self.omega = 2 * np.pi / self.period
-            self.cal_radius_rochelobe()
-            # Record the velocity of the new post-SN binary in the pre-SN center-of-mass frame.
-            # The +x direction is defined from the companion toward the exploding star.
-            # 记录爆炸后新系统在爆炸前质心静止系内的速度矢量 (伴星指向爆炸星为+x轴)
-            self.v_offset = vc_offset
-        # Binary is disrupted.
-        # 双星瓦解
-        elif state == 'disrupted':
-            self.event = 'disrupt'
-            # Record the runaway velocities after binary disruption.
-            # 记录双星瓦解后的逃逸速度
-            if self.star1.event in ('AIC', 'ECSN', 'CCSN', 'PPISN'):
-                self.v1_offset = v1_runaway
-                self.v2_offset = v2_runaway
-            else:
-                self.v2_offset = v1_runaway
-                self.v1_offset = v2_runaway
-            self.process_disrupted_system()
-        # Ia or PISN: no binary orbit remains.
-        else:
-            # Record the runaway velocity of the surviving companion.
-            # 记录伴星逃逸速度
-            if self.star1.event in ('Ia', 'PISN'):
-                self.v2_offset = v2_runaway
-            else:
-                self.v1_offset = v2_runaway
+            self.sep, self.ecc = axis, eccentricity
+            self._refresh_orbit()
+            # Keep the impulse solution for a and e. Reconstruct J with
+            # the same Kepler units used by all subsequent binary steps.
+            self.jorb = self._set_jorb()
+            self.v_offset = recoil
+            return
 
-            # Update the stellar properties after the SN event.
-            # 更新下相关性质
-            stars = [self.star1, self.star2]
-            for star in stars:
-                star.StellarCal()
-                star.StellarProp()
-
-    # ------------------------------------------------------------------------------------------------------------------
-    #                                      Initialize the merger-product type matrix
-    #                                                  初始化ktype矩阵
-    # ------------------------------------------------------------------------------------------------------------------
-    def _set_ktype(self):
-        self.ktype = np.array([[1, 1, 2, 3, 4, 5, 6, 4, 6, 6, 3, 6, 6],
-                               [1, 1, 2, 3, 4, 5, 6, 4, 6, 6, 3, 6, 6],
-                               [2, 2, 3, 3, 4, 4, 5, 4, 4, 4, 3, 5, 5],
-                               [3, 3, 3, 3, 4, 4, 5, 4, 4, 4, 3, 5, 5],
-                               [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],
-                               [5, 5, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],
-                               [6, 6, 5, 5, 4, 4, 6, 4, 6, 6, 5, 6, 6],
-                               [4, 4, 4, 4, 4, 4, 4, 7, 8, 9, 7, 9, 9],
-                               [6, 6, 4, 4, 4, 4, 6, 8, 8, 9, 7, 9, 9],
-                               [6, 6, 4, 4, 4, 4, 6, 9, 9, 9, 7, 9, 9],
-                               [3, 3, 3, 3, 4, 4, 5, 7, 7, 7, 15, 9, 9],
-                               [6, 6, 5, 5, 4, 4, 6, 9, 9, 9, 9, 11, 12],
-                               [6, 6, 5, 5, 4, 4, 6, 9, 9, 9, 9, 12, 12]])
+        self.event = 'disrupt'
+        if v1 is not None:
+            if reverse:
+                self.v2_offset = v1
+            else:
+                self.v1_offset = v1
+        if v2 is not None:
+            if reverse:
+                self.v1_offset = v2
+            else:
+                self.v2_offset = v2
+        self.process_disrupted_system()
 
     # ------------------------------------------------------------------------------------------------------------------
     #                                           Initialize orbital parameters
@@ -1660,14 +1222,14 @@ class BinaryStar:
     # Set the orbital separation and period. The internal period unit is year.
     # 计算轨道参数 (unit: year)
     def _set_orbital_parameter(self, sep, period):
+        if not ((0. < period < np.inf and sep == 0.) or (0. < sep < np.inf and period == 0.)):
+            raise ValueError("Supply one finite positive period or separation")
         if period > 0:
             self.period = period / day_per_year
             self.sep = period_to_sep * (self.totalmass * self.period ** 2) ** (1 / 3)
-        elif sep > 0:
-            self.sep = sep
-            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5        
         else:
-            raise ValueError("At least one of 'period' and 'separation' must be provided.")
+            self.sep = sep
+            self.period = sep_to_period * (self.sep ** 3 / self.totalmass) ** 0.5
 
     # Calculate the orbital angular momentum.
     # 计算轨道角动量
@@ -1735,6 +1297,9 @@ class BinaryStar:
             # Compute the wind mass-loss rate of star1 and store it as mdot_wind_loss.
             # 计算 star1 的星风质量损失率，用 mdot_wind_loss 表示
             star1.cal_mdot_wind(self.ecc)
+            if star1.mdot_wind_loss == 0.:
+                star2.mdot_wind_acc = 0.
+                continue
 
             # Compute the wind-accretion rate of star2 from the wind of star1
             # and store it as mdot_wind_acc (Boffin & Jorissen 1988, A&A, 205, 155).
@@ -1767,6 +1332,22 @@ class BinaryStar:
     #                                                    Tidal effects
     #                                                       潮汐影响
     # ------------------------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _convective_tide_efficiency(delta_omega, turnover):
+        """Hurley et al. (2002), eqs. 32–33, including exact synchronization."""
+        if abs(delta_omega) * turnover <= np.pi:
+            return 1.
+        return (np.pi / (abs(delta_omega) * turnover)) ** 2
+
+    def _limit_tidal_spin(self, star, spin_dot, spin_eq):
+        """Limit the exchange itself so both sides use the same torque."""
+        if self.dt <= 0.:
+            return spin_dot
+        if spin_dot > 0.:
+            target = min(spin_eq, star.critical_spin())
+            return min(spin_dot, max(0., target - star.spin) / self.dt)
+        return max(spin_dot, min(0., spin_eq - star.spin) / self.dt)
+
     def tide_effect(self, adjustment=False):
         # Reset the tidal terms first, since they need to be recomputed.
         # 由于需要重新调整, 先重置相关变量
@@ -1777,77 +1358,46 @@ class BinaryStar:
         # 对于非简并星或充满洛希瓣的简并星, 考虑潮汐带来的圆化、轨道收缩和自旋
         for star1, star2 in ((self.star1, self.star2), (self.star2, self.star1)):
 
+            star1.jdot_tide = 0.
             q = star2.mass / star1.mass
             if (star1.type <= 9 and star1.R >= 0.01 * star1.R_rl) or (star1.type >= 10 and star1.R >= star1.R_rl):
-                # In detailed MESA calculations the donor radius only slightly exceeds the Roche-lobe radius,
-                # whereas here the stellar radius is not self-consistently adjusted after mass loss.
-                # If we used the raw fitted radius directly, it would be spuriously inflated and would transfer
-                # too much orbital angular momentum into stellar spin. For this reason, use the Roche-lobe radius
-                # as the effective stellar radius in the tidal and wind calculations.
-                # 需要注意的是, MESA细致模拟下donor半径只微微超过洛希瓣半径, 而这里的恒星未考虑损失质量后的半径变化,
-                # 即恒星半径只依赖单星拟合数据, 这将导致恒星的半径急剧增加, 大量的轨道角动量转移到恒星的自旋角动量,
-                # 因此我们可以用洛希瓣半径作为恒星的真实半径代入潮汐及星风计算中
-                raa2 = (star1.R / self.sep) ** 2
-                raa6 = raa2 ** 3
-                # Hut's eccentricity polynomials and convenience factors.
-                # 赫维茨多项式及相关辅助量
-                f1, f2, f3, f4, f5, omecc2, sqome2, sqome3 = self.hut_ecc_terms(self.ecc)
-
                 if (star1.type == 1 and star1.mass >= 1.25) or star1.type == 4 or star1.type == 7:
-                    # Radiative damping (Zahn, 1977, A&A, 57, 383 and 1975, A&A, 41, 329).
-                    # tc = 1.592e-9 * (star1.mass ** 2.84)
-                    # f = 1.9782e4 * np.sqrt((star1.mass * star1.R ** 2) / self.sep ** 5) * tc * (1 + q) ** (5 / 6)
-                    # tcqr = f * q * raa6
-                    # rg2 = star1.k2t
-                    # Radiative-envelope tides use the Sciarini et al. (2024) correction
-                    # instead of the legacy Hurley (2002) synchronization approximation.
-                    edot_tide_i, torque, spin_dot_i = self.apply_radiative_tide_sciarini(star1, star2, adjustment)
-                    self.edot_tide += edot_tide_i
+                    edot, torque, _ = self.apply_radiative_tide_sciarini(star1, star2, adjustment)
+                    self.edot_tide += edot
                     star1.jdot_tide = torque
-                    self.jdot_tide -= star1.jdot_tide
+                    self.jdot_tide -= torque
                     continue
-                elif star1.type <= 9:
-                    # Convective damping (Hut, 1981, A&A, 99, 126).
-                    # 对流阻尼
-                    # Use the effective convective-envelope radius in the tidal calculation.
-                    # 如上, 考虑真实的对流包层半径
-                    R_conv_env_true = max(1e-10, min(star1.R_conv_env, star1.R - star1.R_core))
-                    tc = 0.4311 * (star1.M_conv_env * R_conv_env_true * (star1.R - 0.5 * R_conv_env_true) / (
-                            3 * star1.L)) ** (1 / 3)
-                    ttid = 2 * np.pi / (1e-10 + abs(self.omega - star1.spin))
-                    f = min(1, (ttid / (2 * tc) ** 2))
-                    tcqr = 2 * f * q * raa6 * star1.M_conv_env / (21 * tc * star1.mass)
-                    rg2 = (star1.k2 * (star1.mass - star1.M_core)) / star1.mass
+
+                raa2 = (star1.R / self.sep) ** 2
+                if star1.type <= 9:
+                    # Convective damping, using the same eddy time as magnetic braking.
+                    tc = star1.convective_turnover_time()
+                    if tc <= 0. or star1.mass <= star1.M_core:
+                        continue
+                    f = self._convective_tide_efficiency(self.omega - star1.spin, tc)
+                    tcqr = 2 * f * q * raa2 ** 3 * star1.M_conv_env / (21 * tc * star1.mass)
+                    # Eq. 26 uses the same full inertia as the spin update.
+                    rg2 = star1.moment_of_inertia() / (star1.mass * star1.R ** 2)
                 else:
                     # Degenerate damping (Campbell, 1984, MNRAS, 207, 433).
                     # 简并阻尼
                     f = 7.33e-9 * (star1.L / star1.mass) ** (5 / 7)
                     tcqr = f * q ** 2 * raa2 ** 2 / (1 + q)
                     rg2 = star1.k3
+                _, f2, f3, f4, f5, omecc2, sqome2, sqome3 = self.hut_ecc_terms(self.ecc)
                 # Tidal circularization.
-                # 计算圆化
                 self.edot_tide += -27 * tcqr * (1 + q) * raa2 * (self.ecc / sqome2 ** 13) * (
                         f3 - (11 / 18) * sqome3 * f4 * star1.spin / self.omega)
 
-                tcirc = self.ecc / (abs(self.edot_tide) + 1e-20)
                 # Equilibrium spin in the absence of angular-momentum exchange.
                 # 计算没有角动量能被转移时的平衡自旋
                 spin_eq = self.omega * f2 / (sqome3 * f5)
                 # Tidal spin-up/down rate.
                 # 计算潮汐引起的自旋变化率
                 star1_spin_dot = (3 * q * tcqr / (rg2 * omecc2 ** 6)) * (f2 * self.omega - sqome3 * f5 * star1.spin)
-                # Re-limit the synchronization term after the timestep has already been chosen,
-                # so that spin-orbit exchange does not overshoot.
-                # 重新调整潮汐的同步作用, 防止自旋/轨道角动量之间的过度转移(在确定演化步长后进入此分支)
                 if adjustment:
-                    if star1_spin_dot >= 0:
-                        star1_spin_dot = min(star1_spin_dot, (spin_eq - star1.spin) / self.dt)
-                    else:
-                        star1_spin_dot = max(star1_spin_dot, (spin_eq - star1.spin) / self.dt)
-                # Tidal spin-angular-momentum change.
-                # 计算潮汐引起的自旋角动量变化率
-                star1.jdot_tide = (star1.k2 * (star1.mass - star1.M_core) * star1.R ** 2 +
-                                   star1.k3 * star1.M_core * star1.R_core ** 2) * star1_spin_dot
+                    star1_spin_dot = self._limit_tidal_spin(star1, star1_spin_dot, spin_eq)
+                star1.jdot_tide = star1.moment_of_inertia() * star1_spin_dot
                 # Orbital angular-momentum change through spin-orbit exchange.
                 # 计算潮汐造成的轨道角动量变化(与恒星自旋角动量相互转化)
                 self.jdot_tide -= star1.jdot_tide
@@ -1879,36 +1429,48 @@ class BinaryStar:
         return f1, f2, f3, f4, f5, omecc2, sqome2, sqome3
 
     @staticmethod
-    def sciarini_spin_eq_ratio(ecc):
-        """Return the Sciarini et al. (2024) pseudo-synchronous spin ratio.
+    def _signed_tidal_power(s):
+        return abs(s) ** (8. / 3.) * np.sign(s)
 
-        The ratio ``Omega_spin_eq / Omega_orb`` is approximated with two smooth fits
-        joined by a short linear bridge across the sharp transition near ``ecc ~ 0.567``.
-        This keeps the limiter fast while remaining close to the zero-torque solution
-        of Eq. (9).
-        """
-        ecc = max(0.0, min(ecc, 0.99))
+    def _radiative_torque_factor(self, x):
+        """Spin part of Sciarini et al. (2024), eq. 9, in units of (omega * t_dyn)^(8/3)."""
+        s22 = self._signed_tidal_power(2. - 2. * x)
+        s12 = self._signed_tidal_power(1. - 2. * x)
+        s32 = self._signed_tidal_power(3. - 2. * x)
+        return s22 + self.ecc ** 2 * (0.25 * s12 - 5. * s22 + 12.25 * s32)
 
-        if ecc <= 0.566:
-            return (
-                1.0
-                + 1.14245147 * ecc ** 0.75
-                - 1.62262989 * ecc ** 1.5
-                + 2.72343924 * ecc ** 3.0
-                - 1.75979733 * ecc ** 4.0
-            )
+    def _limit_radiative_spin(self, star, spin_dot):
+        """Stop at the first zero of the torque in the direction of motion."""
+        if self.ecc == 0.:
+            return self._limit_tidal_spin(star, spin_dot, self.omega)
+        if spin_dot == 0. or self.dt <= 0.:
+            return spin_dot
 
-        if ecc < 0.567:
-            return 1.406164 + (1.820860 - 1.406164) * (ecc - 0.566) / 0.001
-
-        y = 1.0 - ecc
-        return (
-            2.31131260
-            - 0.46017765 * y
-            - 1.33718314 * y ** 2
-            + 2.48817951 * y ** 3
-            - 6.71804943 * y ** 4
-        )
+        start = star.spin / self.omega
+        rate = min(spin_dot, max(0., star.critical_spin() - star.spin) / self.dt)
+        trial = start + rate * self.dt / self.omega
+        # All zeros lie in [1, 2.5]. Usually the step cannot reach one.
+        if (trial <= 1. and rate >= 0.) or (trial >= 2.5 and rate <= 0.):
+            return rate
+        rising = rate > 0.
+        end = min(trial, 2.5) if rising else max(trial, 1.)
+        # In a narrow eccentricity interval there are three roots. Dividing
+        # the torque by (2x-2)^(8/3) preserves its sign above x=1. Test its
+        # first extremum so a long step cannot skip an entire sign reversal.
+        if rising and start < _TIDE_MIN_X < end and self._radiative_torque_factor(_TIDE_MIN_X) <= 0.:
+            end = _TIDE_MIN_X
+        if not rising and end < _TIDE_MAX_X < start and self._radiative_torque_factor(_TIDE_MAX_X) >= 0.:
+            end = _TIDE_MAX_X
+        if self._radiative_torque_factor(end) * rate > 0.:
+            return rate
+        near = max(start, 1.) if rising else min(start, 2.5)
+        for _ in range(36):
+            mid = 0.5 * (near + end)
+            if self._radiative_torque_factor(mid) * rate > 0.:
+                near = mid
+            else:
+                end = mid
+        return (near - start) * self.omega / self.dt
 
     def apply_radiative_tide_sciarini(self, star1, star2, adjustment=False):
         """Compute radiative dynamical-tide terms for one component.
@@ -1926,9 +1488,8 @@ class BinaryStar:
         frequencies in inverse years.
 
         When ``adjustment`` is enabled, the spin derivative is limited so that
-        one timestep does not overshoot the approximate pseudo-synchronous spin
-        used by POPKIN. This limiter does not alter the instantaneous Sciarini
-        torque unless the proposed timestep would cross that target.
+        one timestep does not overshoot the first accessible zero of the
+        torque or exceed critical rotation.
 
         Parameters
         ----------
@@ -1956,47 +1517,26 @@ class BinaryStar:
         dyn_time = 5.05e-5 * np.sqrt(star1.R ** 3 / star1.mass)
 
         # Zahn (1977), Eq. (2.6): s_lm = (l Omega_orb - m Omega_spin) * (R^3 / GM)^1/2.
-        s10 = self.omega * dyn_time
-        s12 = (self.omega - 2.0 * star1.spin) * dyn_time
-        s22 = 2.0 * (self.omega - star1.spin) * dyn_time
-        s32 = (3.0 * self.omega - 2.0 * star1.spin) * dyn_time
-
-        def signed_pow_8_over_3(x):
-            return (abs(x) ** (8.0 / 3.0)) * np.sign(x)
-
-        e2_radiative = 1.592e-9 * (star1.mass ** 2.84)
-
-        # Sciarini et al. (2024), their Eq. (9): eccentricity evolution for
-        # radiative dynamical tides in the Zahn-consistent form.
-        prefactor_e = -0.75 * self.ecc / dyn_time
-        prefactor_e *= q * ((1.0 + q) ** 0.5) * e2_radiative
-        prefactor_e *= (star1.R / self.sep) ** (13.0 / 2.0)
-
-        edot_tide_i = prefactor_e * (
-            1.5 * signed_pow_8_over_3(s10)
-            - 0.25 * signed_pow_8_over_3(s12)
-            - signed_pow_8_over_3(s22)
-            + 12.25 * signed_pow_8_over_3(s32)
-        )
-
-        # Sciarini et al. (2024), their Eq. (9): spin torque for eccentric orbits.
-        # This reduces to Eq. (B.1) in the circular-orbit limit e -> 0.
+        e2_radiative = 1.592e-9 * star1.mass ** 2.84
+        radius_ratio = star1.R / self.sep
         prefactor_j = 1.5 * star1.mass * star1.R ** 2 * e2_radiative / (dyn_time ** 2)
-        prefactor_j *= q ** 2 * (star1.R / self.sep) ** 6
-        torque = prefactor_j * (
-            signed_pow_8_over_3(s22)
-            + self.ecc ** 2 * (
-                0.25 * signed_pow_8_over_3(s12)
-                - 5.0 * signed_pow_8_over_3(s22)
-                + 12.25 * signed_pow_8_over_3(s32)
+        prefactor_j *= q ** 2 * radius_ratio ** 6
+        if self.ecc == 0.:
+            edot_tide_i = 0.
+            torque = prefactor_j * self._signed_tidal_power(2. * (self.omega - star1.spin) * dyn_time)
+        else:
+            x = star1.spin / self.omega
+            scale = (self.omega * dyn_time) ** (8. / 3.)
+            torque = prefactor_j * scale * self._radiative_torque_factor(x)
+            prefactor_e = -0.75 * self.ecc / dyn_time
+            prefactor_e *= q * np.sqrt(1. + q) * e2_radiative * radius_ratio ** 6.5
+            edot_tide_i = prefactor_e * scale * (
+                1.5 - 0.25 * self._signed_tidal_power(1. - 2. * x)
+                - self._signed_tidal_power(2. - 2. * x)
+                + 12.25 * self._signed_tidal_power(3. - 2. * x)
             )
-        )
 
-        jspin_inertia = (
-            star1.k2 * (star1.mass - star1.M_core) * star1.R ** 2
-            + star1.k3 * star1.M_core * star1.R_core ** 2
-        )
-
+        jspin_inertia = star1.moment_of_inertia()
         if jspin_inertia <= 0.0:
             raise ValueError(
                 f'Invalid spin inertia: jspin_inertia = {jspin_inertia}. '
@@ -2006,12 +1546,10 @@ class BinaryStar:
         spin_dot_i = torque / jspin_inertia
 
         if adjustment and self.dt > 0.0:
-            spin_eq = self.omega * self.sciarini_spin_eq_ratio(self.ecc)
-            if spin_dot_i >= 0.0:
-                spin_dot_i = min(spin_dot_i, (spin_eq - star1.spin) / self.dt)
-            else:
-                spin_dot_i = max(spin_dot_i, (spin_eq - star1.spin) / self.dt)
-            torque = jspin_inertia * spin_dot_i
+            limited = self._limit_radiative_spin(star1, spin_dot_i)
+            if limited != spin_dot_i:
+                spin_dot_i = limited
+                torque = jspin_inertia * spin_dot_i
 
         return edot_tide_i, torque, spin_dot_i
 
@@ -2054,7 +1592,7 @@ class BinaryStar:
         """Calculate the Roche lobe radius ratio (R_rl / a)
 
         Args:
-            q: Mass ratio (M_secondary / M_primary)
+            q: Mass of the star whose lobe is sought divided by its companion mass
 
         Returns:
             Roche lobe radius normalized by orbital separation (R_rl / a)
@@ -2066,18 +1604,3 @@ class BinaryStar:
         p = q ** (1 / 3)
         rl_div_a = 0.49 * p * p / (0.6 * p * p + np.log(1 + p))
         return rl_div_a
-
-    @staticmethod
-    def solve_merging_mass(a, b, c, initial_guess, max_iterations=100000, tolerance=1e-3):
-        """Newton's method for solving the total mass after binary merger"""
-        def merging_mass(x):
-            return x ** (1 + a) * (x - b) - c
-
-        x = initial_guess
-        for _ in range(max_iterations):
-            f = merging_mass(x)
-            if abs(f) < tolerance:
-                return x
-            df_dx = (2 + a) * x ** (1 + a) - b * (1 + a) * x ** a
-            x = x - f / df_dx
-        raise ValueError("Merging-mass solver did not converge within max_iterations.")

@@ -15,7 +15,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
 from typing import ClassVar
-from math import isfinite
+from math import isfinite, log
 
 from . import model_defaults as model
 from . import output_defaults as output
@@ -98,7 +98,8 @@ class EvolutionConfig(Options):
                 "the natural log of speed in km/s. A finite vmax rejects faster draws."),
             "mandel2020": Choice(
                 "Mandel & Müller (2020). Draw a truncated normal speed whose mean depends on the "
-                "carbon–oxygen core mass, remnant mass and remnant type. This choice bypasses "
+                "carbon–oxygen core mass, remnant mass and remnant type. POPKIN sets the kick to zero "
+                "when the remnant mass reaches or exceeds the CO core mass. This choice bypasses "
                 "ccsn_kick_bh_scaling.",
                 doi="10.1093/mnras/staa3043"),
         })
@@ -110,7 +111,8 @@ class EvolutionConfig(Options):
     ccsn_kick_lognormal_sigma: float = parameter(
         default=0.68, doc="Standard deviation of the natural logarithm of core-collapse kick speed.", ge=0)
     ccsn_kick_lognormal_vmax: float | None = parameter(
-        default=1000.0, doc="Upper cutoff for lognormal kicks. None disables truncation.", unit="km/s", gt=0)
+        default=1000.0, doc="Upper cutoff for lognormal kicks. None disables truncation. With zero dispersion, "
+        "the cutoff must allow the fixed speed exp(mu).", unit="km/s", gt=0)
     ccsn_kick_bh_scaling: str = parameter(
         default="fallback", doc="Black-hole kick scaling. The mandel2020 kick model uses its own scaling.",
         choices={
@@ -155,7 +157,10 @@ class EvolutionConfig(Options):
 
     # Magnetic braking
     magnetic_braking_prescription: str = parameter(
-        default="hurley2002", doc="Magnetic braking law for stellar spin loss.",
+        default="hurley2002",
+        doc="Magnetic braking removes spin angular momentum from stars with a convective envelope. "
+            "On the hydrogen main sequence it applies only for 0.35 < M/M_sun < 1.25. "
+            "Helium main-sequence stars and compact remnants have no magnetic braking.",
         choices={
             "rappaport1983": Choice(
                 "Rappaport et al. (1983). Spin loss scales as the cube of spin frequency and a power of "
@@ -168,11 +173,13 @@ class EvolutionConfig(Options):
                 "convective turnover time."),
         })
     magnetic_braking_radius_exponent: float = parameter(
-        default=4.0, doc="Radius exponent in the Rappaport magnetic braking law.")
+        default=4.0, doc="Radius exponent in the Rappaport torque used by rappaport1983 and van2019.")
 
     # mass transfer
     mass_accretion_model: str = parameter(
-        default="rotation dependent", doc="Mass retention for hydrogen-rich accretors of types 0, 1, 2 and 4 (Shao & Li 2014).",
+        default="rotation dependent",
+        doc="Mass retention for accretors of types 0, 1, 2 and 4. Also selects the Shao & Li (2014) "
+            "stability fit for MS, HG and eligible massive CHeB donors with an MS or HG companion.",
         choices={
             "rotation dependent": Choice(
                 "Reduce the retained fraction as the accretor spins up. At critical rotation it retains no "
@@ -184,7 +191,9 @@ class EvolutionConfig(Options):
                 "timescale to the accretor’s thermal timescale."),
         }, binary_only=True)
     wd_supercritical_accretion_model: str = parameter(
-        default="CE-wind", doc="White dwarf supercritical accretion prescription.",
+        default="CE-wind", doc="Treatment of hydrogen-rich transfer above the white dwarf burning limit. "
+            "When the fitted upper rate falls below the lower one, both wind models use "
+            "wd_nova_retention_fraction. CE still allows an envelope at or above the lower rate.",
         choices={
             "CE-wind": Choice(
                 "Cap accretion at the critical burning rate. Excess mass leaves in a common-envelope wind "
@@ -202,13 +211,17 @@ class EvolutionConfig(Options):
         default=1.25, doc="Maximum white dwarf mass for stable transfer to a neutron star or black hole.",
         unit="M_sun", gt=0, binary_only=True)
     wd_nova_retention_fraction: float = parameter(
-        default=0.001, doc="Fraction retained by a white dwarf after nova outbursts.", ge=0, le=1, binary_only=True)
+        default=0.001, doc="Fraction retained by a white dwarf after nova outbursts. Also used by CE-wind "
+            "and OTW where the fitted stable hydrogen-burning interval disappears.", ge=0, le=1, binary_only=True)
     mass_transfer_eddington_factor: float = parameter(
-        default=1.0, doc="Multiplier of the Eddington accretion limit during mass transfer.", ge=0, binary_only=True)
+        default=1.0, doc="Multiplier of the Eddington limit on retained mass during stable transfer. "
+            "The rate uses the accretor radius and its initial hydrogen mass fraction.", ge=0, binary_only=True)
 
     # Common envelope
     ce_alpha: float = parameter(
-        default=1.0, doc="Common-envelope ejection efficiency.", example=0.8, binary_only=True)
+        default=1.0, doc="Efficiency of converting released orbital energy into envelope ejection. "
+        "A larger value generally leaves a wider orbit. Both giant envelopes contribute to the energy cost.",
+        example=0.8, binary_only=True)
     ce_lambda_prescription: str = parameter(
         default="xl2010", doc="Envelope binding parameter for hydrogen-rich donors. Helium stars use a fixed value of 0.5.",
         choices={
@@ -218,16 +231,17 @@ class EvolutionConfig(Options):
                 doi="10.1088/0004-637X/716/1/114"),
             "wjl2016": Choice(
                 "Wang et al. (2016). Read tabulated binding parameters for the star’s mass and radius and "
-                "interpolate in metallicity. This branch uses the tabulated lambda including internal "
-                "energy.",
+                "interpolate in metallicity. Use the tabulated lambda including internal energy for "
+                "Z >= 0.0001, with the Z = 0.02 table above solar metallicity.",
                 doi="10.1088/1674-4527/16/8/126"),
         }, binary_only=True)
     ce_internal_energy_fraction: float = parameter(
-        default=1.0, doc="Fraction of internal energy available for envelope ejection. "
-        "Interpolate between gravitational binding alone (0) and full internal energy (1).",
+        default=1.0, doc="For xl2010 only, interpolate lambda between gravitational binding alone (0) "
+        "and the fit including internal energy (1).",
         ge=0, le=1, binary_only=True)
     ce_allow_hg_survival: bool = parameter(
-        default=True, doc="Allow Hertzsprung-gap donors to survive common-envelope evolution.", binary_only=True)
+        default=True, doc="Allow a hydrogen-rich Hertzsprung-gap donor to survive if the exposed components "
+        "fit their Roche lobes at periastron. False forces a merger for these donors.", binary_only=True)
 
     # Compact objects
     chandrasekhar_mass: float = parameter(
@@ -237,6 +251,13 @@ class EvolutionConfig(Options):
     max_ns_mass: float = parameter(default=2.5, doc="Maximum neutron star mass.", unit="M_sun", gt=0)
     wd_use_modified_mestel_cooling: bool = parameter(
         default=False, doc="Use modified Mestel white dwarf cooling.")
+
+    def __post_init__(self):
+        super().__post_init__()
+        vmax = self.ccsn_kick_lognormal_vmax
+        if (self.ccsn_kick_prescription == "lognormal" and self.ccsn_kick_lognormal_sigma == 0.
+                and vmax is not None and self.ccsn_kick_lognormal_mu > log(vmax)):
+            raise ValueError("With zero dispersion, ccsn_kick_lognormal_vmax must allow exp(ccsn_kick_lognormal_mu)")
 
 
 @configuration
@@ -258,6 +279,14 @@ class RunConfig(Options):
     output_precision: int = parameter(default=6, doc="Significant digits in CSV output.", ge=1)
 
 
+_INITIAL_TYPE_HELP = (
+    "0 or 1 starts on the hydrogen MS (subtype by mass), 2 HG, 3 GB, 4 CHeB, 5 EAGB, "
+    "6 TPAGB, 7 HeMS, 8 HeHG, 9 HeGB, 10 HeWD, 11 COWD, 12 ONeWD, 13 NS, 14 BH. "
+    "Giant phases start at phase entry on the input-mass track, with no prior wind loss. "
+    "A phase absent from that track raises an error."
+)
+
+
 @configuration
 class SSEConfig(RunConfig):
     """Single-star evolution."""
@@ -268,7 +297,7 @@ class SSEConfig(RunConfig):
     mass: float = parameter(default=1.0, doc="Initial stellar mass.", unit="M_sun", gt=0, example=10.0)
     metallicity: float = parameter(
         default=0.02, doc="Initial metal mass fraction of the single star.", gt=0, lt=1)
-    star_type: int = parameter(default=1, doc="Initial stellar type code.", ge=0, le=14)
+    star_type: int = parameter(default=1, doc="Initial stellar type. " + _INITIAL_TYPE_HELP, ge=0, le=14)
     index: int = parameter(default=10, doc="Random seed for this single-star track.", ge=0)
     output_columns: list[str] = parameter(
         default=output.sse_output_columns, doc="Columns written to star.csv.", example=["time", "type", "mass"])
@@ -290,8 +319,8 @@ class BSEConfig(RunConfig):
     sep: float | None = parameter(
         default=None, doc="Initial semi-major axis. Supply either period or sep.", unit="R_sun", gt=0, example=100.0)
     ecc: float = parameter(default=0.0, doc="Initial orbital eccentricity.", ge=0, lt=1)
-    type1: int = parameter(default=1, doc="Initial type code for the primary.", ge=0, le=14)
-    type2: int = parameter(default=1, doc="Initial type code for the secondary.", ge=0, le=14)
+    type1: int = parameter(default=1, doc="Initial primary type. " + _INITIAL_TYPE_HELP, ge=0, le=14)
+    type2: int = parameter(default=1, doc="Initial secondary type. " + _INITIAL_TYPE_HELP, ge=0, le=14)
     index: int = parameter(default=10, doc="Random seed for this binary track.", ge=0)
     output_columns: list[str] = parameter(
         default=output.bse_output_columns, doc="Columns written to binary.csv.", example=["time", "m1", "m2"])

@@ -80,7 +80,7 @@ info_orbit: dict = {
 # SSE program output columns
 sse_output_columns: list = [
     'time', 'type', 'mass', 'M_core', 'R', 'R_core', 'L',
-    'M_conv_env', 'R_conv_env', 'spin', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
+    'M_conv_env', 'R_conv_env', 'spin', 'spin_ratio', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
     'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'
 ]
 
@@ -104,6 +104,7 @@ sse_output_columns: list = [
 # M_conv_env        float      M_sun                        Convective-envelope mass
 # R_conv_env        float      R_sun                        Convective-envelope radius
 # spin              float      yr^-1                        Stellar angular velocity
+# spin_ratio        float      --                           Spin / surface Keplerian angular velocity in [0, 1], zero for a massless remnant
 # Teff              float      K                            Effective temperature
 # event             string     --                           Evolutionary event label:
 #                                                               'AIC', 'ECSN', 'CCSN', 'PPISN', 'PISN', 'Ia' or empty if no event
@@ -152,8 +153,8 @@ bse_output_columns: list = [
 # m2                float      M_sun                        Current mass of star 2
 # mc1               float      M_sun                        Core mass of star 1
 # mc2               float      M_sun                        Core mass of star 2
-# R1_div_RL1        float      --                           Radius of star 1 divided by its Roche-lobe radius
-# R2_div_RL2        float      --                           Radius of star 2 divided by its Roche-lobe radius
+# R1_div_RL1        float      --                           Fitted radius of star 1 divided by its Roche-lobe radius at the semi-major axis
+# R2_div_RL2        float      --                           Fitted radius of star 2 divided by its Roche-lobe radius at the semi-major axis
 # event             string     --                           Binary-evolution event label:
 #                                                               'CE', 'RLOF begin', 'RLOF end', 'merge', 'disrupt', or empty if no event
 # bound             bool       --                           True for a bound orbit (0 <= ecc < 1)
@@ -187,6 +188,8 @@ bse_output_columns: list = [
 # Notes:
 #   Orbital quantities are meaningful only while the binary is bound. For a
 #   disrupted system, R1_div_RL1 and R2_div_RL2 are set to -1.
+#   For bound systems, divide each saved ratio by (1 - ecc) to obtain
+#   the periastron filling factor used for Roche-lobe overflow.
 #   Velocity offsets are measured in the pre-supernova center-of-mass frame;
 #   they are NaN when not applicable. At the supernova, +x points from the
 #   companion to the exploding star and +z follows the orbital angular momentum.
@@ -196,7 +199,7 @@ bse_output_columns: list = [
 popsin_output_columns: list = [
     'index', 'time', 'type', 'mass', 'M_core', 'R', 'L',
     'event', 'weight', 'dt', 'Z', 'v_kick_x', 'v_kick_y', 'v_kick_z',
-    'R_core', 'M_conv_env', 'R_conv_env', 'spin', 'Teff',
+    'R_core', 'M_conv_env', 'R_conv_env', 'spin', 'spin_ratio', 'Teff',
     'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'
 ]
 
@@ -205,7 +208,7 @@ popsin_output_columns: list = [
 # POPSIN base output includes the SSE evolution columns plus population metadata.
 # Environment columns are selected separately in galactic_columns.
 # For time, type, mass, M_core, R, L, event, v_kick_*, R_core,
-# M_conv_env, R_conv_env, spin, Teff, mdot*, jspin, and jdot*, see the
+# M_conv_env, R_conv_env, spin, spin_ratio, Teff, mdot*, jspin, and jdot*, see the
 # SSE output-column reference above.
 #
 # Column            Type       Unit                         Physical meaning
@@ -234,12 +237,12 @@ popbin_output_columns: dict[str, list[str]] = {
     ],
     'star1': [
         'R', 'R_core', 'L', 'M_conv_env', 'R_conv_env',
-        'spin', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
+        'spin', 'spin_ratio', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
         'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb',
     ],
     'star2': [
         'R', 'R_core', 'L', 'M_conv_env', 'R_conv_env',
-        'spin', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
+        'spin', 'spin_ratio', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z',
         'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb',
     ],
 }

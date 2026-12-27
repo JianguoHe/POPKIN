@@ -27,7 +27,7 @@ m_p: float = 1.67262192595e-24                 # Proton mass (g).
 
 # Kepler-law conversion constants.
 period_to_sep: float = 215.029448208           # Orbital period (yr) to separation (R_sun).
-sep_to_period: float = 0.00031714151           # Separation (R_sun) to orbital period (yr).
+sep_to_period: float = period_to_sep ** -1.5  # Separation (R_sun) to orbital period (yr).
 
 
 

@@ -74,6 +74,7 @@ struct_dtype_single = np.dtype([
     ('R_conv_env', np.float64),
     ('L', np.float64),
     ('spin', np.float64),
+    ('spin_ratio', np.float64),
     ('Teff', np.float64),
     ('mdot', np.float64),
     ('mdot_wind', np.float64),
@@ -92,118 +93,61 @@ struct_dtype_single = np.dtype([
 
 
 def evolution_reached_endpoint(track):
-    """Return whether the requested end time has a saved state."""
+    """The last saved row must reach the requested time, even on sub-year runs."""
     times = track.data["time"]
-    return bool(times.size and np.isclose(
-        times[-1], track.max_evolution_time_myr, rtol=0., atol=1e-8,
-    ))
+    # Compare after the same Myr -> yr -> Myr conversion as the solver.
+    # An absolute tolerance can mistake the initial row for a short track.
+    endpoint = track.max_evolution_time_myr * 1.e6 / 1.e6
+    return bool(times.size and times[-1] == endpoint)
+
+
+def _catalogue_dtype(native, labels, extra):
+    """Keep the native numeric columns in order, then add the public labels."""
+    fields = [(name, native[name]) for name in native.names if name not in labels]
+    return np.dtype(fields + extra)
+
+
+_SINGLE_COLUMNS = _catalogue_dtype(
+    struct_dtype_single, ("event", "type"), [("event", "U16"), ("type", type_mapping.dtype)],
+)
+_BINARY_COLUMNS = _catalogue_dtype(
+    struct_dtype_binary, ("event", "state", "type1", "type2"),
+    [(f"v{number}_kick_{axis}", "f8") for number in (1, 2) for axis in "xyz"]
+    + [("event", "U16"), ("state", "U16"), ("type1", type_mapping.dtype),
+       ("type2", type_mapping.dtype), ("bound", "?")],
+)
+
+
+def _catalogue_rows(native, dtype):
+    """Copy scalar columns and translate internal event flags once per track."""
+    rows = np.zeros(len(native), dtype=dtype)
+    for name in native.dtype.names:
+        if native.dtype[name].kind == 'f':
+            rows[name] = native[name]
+    events = native['event']
+    active = events != b'None'
+    rows['event'][active] = events[active]
+    return rows
 
 
 def process_single_star_data(star):
-    """Process single star evolution data
-
-    Args:
-        star: Single star instance
-
-    Returns:
-        Structured array
-    """
-    star_data = star.data
-
-    # Build new dtype
-    exclude_fields = {'event', 'type'}
-    new_dtype_fields = []
-    for name in star_data.dtype.names:
-        if name not in exclude_fields:
-            new_dtype_fields.append((name, star_data.dtype[name]))
-
-    # Add new fields
-    new_dtype_fields.extend([
-        ('event', 'U16'),
-        ('type', 'U8'),
-    ])
-
-    # Create result array
-    result = np.zeros(len(star_data), dtype=new_dtype_fields)
-    for name in star_data.dtype.names:
-        if name not in exclude_fields:
-            result[name] = star_data[name]
-
-    # Process events
-    events = star_data['event']
-    mask_event = events != b'None'
-    result['event'][mask_event] = events[mask_event].astype('U16')
-
-    # Process type mapping
-    result['type'] = type_mapping[star_data['type']]
-
-    return result
+    """Label an SSE track or one component of a BSE track."""
+    rows = _catalogue_rows(star.data, _SINGLE_COLUMNS)
+    rows['type'] = type_mapping[star.data['type']]
+    return rows
 
 
 def process_binary_star_data(binary, star1, star2):
-    """Process binary star evolution data
-
-    Args:
-        binary: Binary instance
-        star1: Primary star instance
-        star2: Secondary star instance
-
-    Returns:
-        Structured array
-    """
-    binary_data = binary.data
-    star1_data = star1.data
-    star2_data = star2.data
-
-    # Build new dtype
-    exclude_fields = {'event', 'state', 'type1', 'type2'}
-    new_dtype_fields = []
-
-    for name in binary_data.dtype.names:
-        if name not in exclude_fields:
-            new_dtype_fields.append((name, binary_data.dtype[name]))
-
-    # Add new fields
-    new_dtype_fields.extend([
-        ('v1_kick_x', 'f8'),
-        ('v1_kick_y', 'f8'),
-        ('v1_kick_z', 'f8'),
-        ('v2_kick_x', 'f8'),
-        ('v2_kick_y', 'f8'),
-        ('v2_kick_z', 'f8'),
-        ('event', 'U16'),
-        ('state', 'U16'),
-        ('type1', 'U8'),
-        ('type2', 'U8'),
-        ('bound', 'bool'),
-    ])
-
-    # Create result array
-    result = np.zeros(len(binary_data), dtype=new_dtype_fields)
-    for name in binary_data.dtype.names:
-        if name not in exclude_fields:
-            result[name] = binary_data[name]
-
-    # Copy kick velocity vectors (v1_kick/v2_kick)
-    result['v1_kick_x'] = star1_data['v_kick_x']
-    result['v1_kick_y'] = star1_data['v_kick_y']
-    result['v1_kick_z'] = star1_data['v_kick_z']
-
-    result['v2_kick_x'] = star2_data['v_kick_x']
-    result['v2_kick_y'] = star2_data['v_kick_y']
-    result['v2_kick_z'] = star2_data['v_kick_z']
-
-    # Process events
-    events = binary_data['event']
-    mask_event = events != b'None'
-    result['event'][mask_event] = events[mask_event].astype('U16')
-
-    # Process state
-    result['bound'] = (result['ecc'] >= 0) & (result['ecc'] < 1)
-    result['state'] = binary_data['state'].astype('U16')
-
-    # Process type mapping
-    result['type1'] = type_mapping[binary_data['type1']]
-    result['type2'] = type_mapping[binary_data['type2']]
-
-    return result
+    """Keep kick vectors in their original component slots on the shared clock."""
+    native = binary.data
+    if len(star1.data) != len(native) or len(star2.data) != len(native):
+        raise ValueError('Binary and component tracks must have the same number of rows')
+    rows = _catalogue_rows(native, _BINARY_COLUMNS)
+    for number, star in ((1, star1), (2, star2)):
+        field = f'type{number}'
+        rows[field] = type_mapping[native[field]]
+        for axis in 'xyz':
+            rows[f'v{number}_kick_{axis}'] = star.data[f'v_kick_{axis}']
+    rows['state'] = native['state']
+    rows['bound'] = (native['ecc'] >= 0.) & (native['ecc'] < 1.)
+    return rows

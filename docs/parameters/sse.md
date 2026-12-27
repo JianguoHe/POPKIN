@@ -55,7 +55,7 @@ SSEConfig(metallicity=0.02)
 
 ## star_type
 
-Initial stellar type code.
+Initial stellar type. 0 or 1 starts on the hydrogen MS (subtype by mass), 2 HG, 3 GB, 4 CHeB, 5 EAGB, 6 TPAGB, 7 HeMS, 8 HeHG, 9 HeGB, 10 HeWD, 11 COWD, 12 ONeWD, 13 NS, 14 BH. Giant phases start at phase entry on the input-mass track, with no prior wind loss. A phase absent from that track raises an error.
 
 - Top level in SSE
 - Type `int`
@@ -90,8 +90,8 @@ Default value
 
 ```python
 ['time', 'type', 'mass', 'M_core', 'R', 'R_core', 'L', 'M_conv_env', 'R_conv_env', 'spin',
- 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z', 'mdot', 'mdot_wind', 'mdot_mt',
- 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb']
+ 'spin_ratio', 'Teff', 'event', 'v_kick_x', 'v_kick_y', 'v_kick_z', 'mdot', 'mdot_wind',
+ 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb']
 ```
 
 ```python

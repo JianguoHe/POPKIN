@@ -76,3 +76,16 @@ class PopulationPipelineTests(unittest.TestCase):
             self.assertTrue(Path(tmp, "BH.csv").exists())
             manager.clean_old_outputs(["BH"])
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["BH.notes", "BH.other.csv"])
+
+
+def test_unusable_initial_star_and_merger_fail_only_their_own_tracks():
+    for cls, worker, row, steps in (
+        (POPSINConfig, popsin_main, [270., 1.], 0),
+        (POPBINConfig, popbin_main, [150., 120., 1., 0., 1.], 1),
+    ):
+        config = cls(environment=None, metallicity=0.0001, max_evolution_steps=16)
+        batch = PopulationBatch(config, np.array([row]), BirthSamples(), 0.0001, (), {})
+        outcome = worker(batch, 0)
+        assert outcome.failure["stage"] == "evolution"
+        assert outcome.failure["steps"] == steps
+        assert "terminal main-sequence radius" in outcome.failure["reason"]

@@ -17,9 +17,12 @@ def popsin_main(batch: PopulationBatch, index: int) -> TrackResult:
     config = batch.config
     mass, weight = batch.parameters[index]
     birth = batch.birth(index)
-    star = SingleStar(type=1, mass=mass, Z=birth.Z, index=index,
-                      max_evolution_time_myr=birth.end_time_myr, max_evolution_steps=config.max_evolution_steps)
     outcome = TrackResult(index)
+    try:
+        star = SingleStar(type=1, mass=mass, Z=birth.Z, index=index,
+                          max_evolution_time_myr=birth.end_time_myr, max_evolution_steps=config.max_evolution_steps)
+    except (ValueError, ArithmeticError) as exc:
+        return outcome.fail_initialization(birth.end_time_myr, exc)
     outcome.evolve(star)
     if outcome.failure:
         return outcome

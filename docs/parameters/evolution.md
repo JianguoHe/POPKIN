@@ -112,7 +112,7 @@ Natal kick distribution for core-collapse supernovae.
 | `'zero'` | Apply no natal kick. Symmetric mass loss can still change a binary orbit. |
 | `'maxwellian'` **(default)** | Draw three independent Gaussian velocity components with dispersion ccsn_kick_maxwellian_sigma. The resulting speed is Maxwellian. |
 | `'lognormal'` | Draw a lognormal speed and an isotropic direction. The mu and sigma parameters refer to the natural log of speed in km/s. A finite vmax rejects faster draws. |
-| `'mandel2020'` | Mandel & Müller (2020). Draw a truncated normal speed whose mean depends on the carbon–oxygen core mass, remnant mass and remnant type. This choice bypasses ccsn_kick_bh_scaling. [DOI 10.1093/mnras/staa3043](https://doi.org/10.1093/mnras/staa3043) |
+| `'mandel2020'` | Mandel & Müller (2020). Draw a truncated normal speed whose mean depends on the carbon–oxygen core mass, remnant mass and remnant type. POPKIN sets the kick to zero when the remnant mass reaches or exceeds the CO core mass. This choice bypasses ccsn_kick_bh_scaling. [DOI 10.1093/mnras/staa3043](https://doi.org/10.1093/mnras/staa3043) |
 
 ```python
 POPBINConfig(evolution=EvolutionConfig(ccsn_kick_prescription='maxwellian'))
@@ -159,7 +159,7 @@ POPBINConfig(evolution=EvolutionConfig(ccsn_kick_lognormal_sigma=0.68))
 
 ## ccsn_kick_lognormal_vmax
 
-Upper cutoff for lognormal kicks. None disables truncation.
+Upper cutoff for lognormal kicks. None disables truncation. With zero dispersion, the cutoff must allow the fixed speed exp(mu).
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `float | None`
@@ -330,7 +330,7 @@ POPBINConfig(evolution=EvolutionConfig(wind_angular_momentum_efficiency=1.0))
 
 ## magnetic_braking_prescription
 
-Magnetic braking law for stellar spin loss.
+Magnetic braking removes spin angular momentum from stars with a convective envelope. On the hydrogen main sequence it applies only for 0.35 < M/M_sun < 1.25. Helium main-sequence stars and compact remnants have no magnetic braking.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `str`
@@ -348,7 +348,7 @@ POPBINConfig(evolution=EvolutionConfig(magnetic_braking_prescription='hurley2002
 
 ## magnetic_braking_radius_exponent
 
-Radius exponent in the Rappaport magnetic braking law.
+Radius exponent in the Rappaport torque used by rappaport1983 and van2019.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `float`
@@ -360,7 +360,7 @@ POPBINConfig(evolution=EvolutionConfig(magnetic_braking_radius_exponent=4.0))
 
 ## mass_accretion_model
 
-Mass retention for hydrogen-rich accretors of types 0, 1, 2 and 4 (Shao & Li 2014).
+Mass retention for accretors of types 0, 1, 2 and 4. Also selects the Shao & Li (2014) stability fit for MS, HG and eligible massive CHeB donors with an MS or HG companion.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `str`
@@ -379,7 +379,7 @@ POPBINConfig(evolution=EvolutionConfig(mass_accretion_model='rotation dependent'
 
 ## wd_supercritical_accretion_model
 
-White dwarf supercritical accretion prescription.
+Treatment of hydrogen-rich transfer above the white dwarf burning limit. When the fitted upper rate falls below the lower one, both wind models use wd_nova_retention_fraction. CE still allows an envelope at or above the lower rate.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `str`
@@ -413,7 +413,7 @@ POPBINConfig(evolution=EvolutionConfig(max_wd_mass_stable_mt_to_ns_bh=1.25))
 
 ## wd_nova_retention_fraction
 
-Fraction retained by a white dwarf after nova outbursts.
+Fraction retained by a white dwarf after nova outbursts. Also used by CE-wind and OTW where the fitted stable hydrogen-burning interval disappears.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `float`
@@ -427,7 +427,7 @@ POPBINConfig(evolution=EvolutionConfig(wd_nova_retention_fraction=0.001))
 
 ## mass_transfer_eddington_factor
 
-Multiplier of the Eddington accretion limit during mass transfer.
+Multiplier of the Eddington limit on retained mass during stable transfer. The rate uses the accretor radius and its initial hydrogen mass fraction.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `float`
@@ -441,7 +441,7 @@ POPBINConfig(evolution=EvolutionConfig(mass_transfer_eddington_factor=1.0))
 
 ## ce_alpha
 
-Common-envelope ejection efficiency.
+Efficiency of converting released orbital energy into envelope ejection. A larger value generally leaves a wider orbit. Both giant envelopes contribute to the energy cost.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `float`
@@ -464,7 +464,7 @@ Envelope binding parameter for hydrogen-rich donors. Helium stars use a fixed va
 | Option | Meaning in POPKIN |
 | --- | --- |
 | `'xl2010'` **(default)** | Xu & Li (2010). Use stage-dependent fits and mix gravitational and internal-energy contributions with ce_internal_energy_fraction. [DOI 10.1088/0004-637X/716/1/114](https://doi.org/10.1088/0004-637X/716/1/114) |
-| `'wjl2016'` | Wang et al. (2016). Read tabulated binding parameters for the star’s mass and radius and interpolate in metallicity. This branch uses the tabulated lambda including internal energy. [DOI 10.1088/1674-4527/16/8/126](https://doi.org/10.1088/1674-4527/16/8/126) |
+| `'wjl2016'` | Wang et al. (2016). Read tabulated binding parameters for the star’s mass and radius and interpolate in metallicity. Use the tabulated lambda including internal energy for Z >= 0.0001, with the Z = 0.02 table above solar metallicity. [DOI 10.1088/1674-4527/16/8/126](https://doi.org/10.1088/1674-4527/16/8/126) |
 
 ```python
 POPBINConfig(evolution=EvolutionConfig(ce_lambda_prescription='xl2010'))
@@ -472,7 +472,7 @@ POPBINConfig(evolution=EvolutionConfig(ce_lambda_prescription='xl2010'))
 
 ## ce_internal_energy_fraction
 
-Fraction of internal energy available for envelope ejection. Interpolate between gravitational binding alone (0) and full internal energy (1).
+For xl2010 only, interpolate lambda between gravitational binding alone (0) and the fit including internal energy (1).
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `float`
@@ -486,7 +486,7 @@ POPBINConfig(evolution=EvolutionConfig(ce_internal_energy_fraction=1.0))
 
 ## ce_allow_hg_survival
 
-Allow Hertzsprung-gap donors to survive common-envelope evolution.
+Allow a hydrogen-rich Hertzsprung-gap donor to survive if the exposed components fit their Roche lobes at periastron. False forces a merger for these donors.
 
 - Inside `evolution=EvolutionConfig(...)` in SSE, BSE, POPSIN, POPBIN
 - Type `bool`

@@ -12,17 +12,14 @@ def lambda_polynomial_fitting(x, coefficients):
         4] * x ** 4 + coefficients[5] * x ** 5
 
 
-@conditional_njit
-def lambda_XL2010(
-        Z: float,
-        stage: int,
-        mass0: int,
-        R: float,
-        m_env: float,
-):
+XL_MASSES = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 20, 50, 100])
+
+
+def _fit_tables():
+    """Pack the labelled coefficients once, outside the compiled CE calculation."""
     lambda_b_coefficients = {
         0.02: {
-            1:{
+            1: {
                 1: np.array([8.35897, -18.89048, 10.47651, 0.99352, 0, 0]),
                 2: np.array([2.05363, -0.00685, -3.42739e-4, 3.93987e-6, -1.18237e-8, 0]),
                 3: np.array([2.40831, -0.42459, 0.03431, -9.26879e-4, 8.24522e-6, 0]),
@@ -250,25 +247,44 @@ def lambda_XL2010(
         },
     }
 
-    coefficients_b = lambda_b_coefficients[Z][stage][mass0]
-    coefficients_g = lambda_g_coefficients[Z][stage][mass0]
+    coefficients = np.empty((2, 2, 3, len(XL_MASSES), 6))
+    for kind, table in enumerate((lambda_b_coefficients, lambda_g_coefficients)):
+        for j, z in enumerate((0.02, 0.001)):
+            for stage in (1, 2, 3):
+                coefficients[kind, j, stage - 1] = [table[z][stage][m] for m in XL_MASSES]
+    return coefficients
 
-    # Baseline polynomial calculation.
-    lambda_b = lambda_polynomial_fitting(R, coefficients_b)
-    lambda_g = lambda_polynomial_fitting(R, coefficients_g)
 
-    # Corrections for special fitting cases.
-    if Z == 0.02:
-        if mass0 == 1 or (stage == 3 and mass0 == 20):
-            lambda_b = 1 / lambda_polynomial_fitting(m_env, coefficients_b)
-            lambda_g = 1 / lambda_polynomial_fitting(m_env, coefficients_g)
-        elif stage == 3 and mass0 in {3, 4, 5}:
-            log_lambda_b = lambda_polynomial_fitting(R, coefficients_b)
-            lambda_b = 10.0 ** min(log_lambda_b, 3.0)
-    elif Z == 0.001:
-        if stage == 3 and mass0 in {3, 4}:
-            log_lambda_b = lambda_polynomial_fitting(R, coefficients_b)
-            lambda_b = 10.0 ** min(log_lambda_b, 3.0)
+_COEFFICIENTS = _fit_tables()
+
+
+@conditional_njit
+def lambda_XL2010(
+        Z: float,
+        stage: int,
+        mass0: int,
+        R: float,
+        m_env: float,
+):
+    """Xu & Li fits for one tabulated mass, metallicity and stage."""
+    if Z != 0.02 and Z != 0.001:
+        raise ValueError("XL2010 requires a tabulated metallicity")
+    z_index = 0 if Z == 0.02 else 1
+    m_index = np.searchsorted(XL_MASSES, mass0)
+    if m_index >= len(XL_MASSES) or XL_MASSES[m_index] != mass0 or stage < 1 or stage > 3:
+        raise ValueError("Invalid XL2010 mass or evolutionary stage")
+    coefficients_b = _COEFFICIENTS[0, z_index, stage - 1, m_index]
+    coefficients_g = _COEFFICIENTS[1, z_index, stage - 1, m_index]
+
+
+    if Z == 0.02 and (mass0 == 1 or (stage == 3 and mass0 == 20)):
+        lambda_b = 1. / lambda_polynomial_fitting(m_env, coefficients_b)
+        lambda_g = 1. / lambda_polynomial_fitting(m_env, coefficients_g)
+    else:
+        lambda_b = lambda_polynomial_fitting(R, coefficients_b)
+        lambda_g = lambda_polynomial_fitting(R, coefficients_g)
+        if stage == 3 and (mass0 in (3, 4) or (Z == 0.02 and mass0 == 5)):
+            lambda_b = 10. ** min(lambda_b, 3.)
 
     # Apply lower bound to prevent unphysical negative values from polynomial extrapolation
     lambda_b = max(0.05, lambda_b)

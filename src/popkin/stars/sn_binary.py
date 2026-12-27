@@ -1,410 +1,222 @@
-"""Orbital response to supernovae in binary systems."""
+"""Instantaneous mass loss and velocity impulses in the pre-SN barycentric frame."""
 
 import numpy as np
-from popkin.runtime.jit import conditional_njit
+
 from popkin.constants import G, M_sun, R_sun, km, sec_per_year
+from popkin.runtime.jit import conditional_njit
+
+# Distances in R_sun, masses in M_sun, velocities in km/s.
+_GM = G * M_sun / (R_sun * km**2)
+_J_UNIT = km * sec_per_year / R_sun
+_EPS = np.finfo(np.float64).eps
 
 
 @conditional_njit
-def _kepler_residual(x: float, e: float, M: float) -> float:
-    """Return the residual of Kepler's equation."""
-    if e < 1.0:
-        return x - e * np.sin(x) - M  # Elliptic orbit: E - e*sin(E) = M
-    elif e > 1.0:
-        return e * np.sinh(x) - x - M  # Hyperbolic orbit: e*sinh(H) - H = M
+def _solve_kepler_anomaly(e, M):
+    """Solve E - e sin E = M or e sinh H - H = M with a bracketed Newton step."""
+    if not (0. <= e < np.inf and e != 1. and np.isfinite(M)):
+        raise ValueError("Kepler's equation requires finite M and e >= 0 with e != 1")
+    if e == 0. or M == 0.:
+        return M
+
+    # Both equations are odd. Reflect the ellipse about apastron as well.
+    target = abs(M)
+    turns = 0.
+    reflect = False
+    if e < 1.:
+        phase = target % (2. * np.pi)
+        if phase == 0. or phase == np.pi:
+            return M
+        turns = target - phase
+        reflect = phase > np.pi
+        target = 2. * np.pi - phase if reflect else phase
+        lower, upper = target, min(np.pi, target + e, target / (1. - e))
+        x = min(upper, target + 0.85 * e)
     else:
-        raise ValueError("Parabolic orbit (e=1) is not supported")
+        lower = np.arcsinh(target / e)
+        upper = min(lower + 1., target / (e - 1.))
+        x = upper
 
-
-@conditional_njit
-def _kepler_residual_derivative(x: float, e: float) -> float:
-    """Return the derivative of Kepler's equation residual."""
-    if e < 1.0:
-        return 1.0 - e * np.cos(x)    # d/dE (E - e*sin(E) - M)
-    elif e > 1.0:
-        return e * np.cosh(x) - 1.0   # d/dH (e*sinh(H) - H - M)
-    else:
-        raise ValueError("Parabolic orbit (e=1) is not supported")
-
-
-@conditional_njit
-def _solve_kepler_anomaly(
-        e: float,
-        M: float,
-        max_iterations: int = 1000000,
-        tolerance: float = 1e-5
-) -> float:
-    """Solve Kepler's equation and return the orbital anomaly.
-
-    Parameters
-    ----------
-    e : float
-        Eccentricity (e != 1).
-    M : float
-        Mean anomaly.
-    max_iterations : int
-        Maximum number of Newton iterations.
-    tolerance : float
-        Residual tolerance.
-
-    Returns
-    -------
-    x : float
-        Eccentric anomaly for e < 1, or hyperbolic anomaly for e > 1.
-    """
-    # Initial guess.
-    if e < 1.0:
-        if M < np.pi:
-            initial_guess = M + 0.85 * e
+    for _ in range(64):
+        # Near periapsis, evaluate x - sin(x) or sinh(x) - x without
+        # subtracting two nearly equal numbers when e is close to one.
+        if x < 0.1:
+            y = -x*x if e < 1. else x*x
+            correction = x**3 * (1./6. + y * (1./120. + y * (1./5040. + y * (1./362880. + y/39916800.))))
+            residual = abs(1. - e) * x + e * correction - target
+        elif e < 1.:
+            residual = x - e * np.sin(x) - target
         else:
-            initial_guess = M - 0.85 * e
-    else:
-        if M < 0.1:
-            initial_guess = M / (e - 1.0)
+            residual = e * np.sinh(x) - x - target
+
+        if residual == 0. or upper - lower <= 4. * _EPS * x:
+            break
+        if residual < 0.:
+            lower = x
         else:
-            initial_guess = np.log(2.0 * M / e + 1.8)
+            upper = x
+        half = np.sin(0.5 * x) if e < 1. else np.sinh(0.5 * x)
+        slope = abs(1. - e) + 2. * e * half**2
+        trial = x - residual / slope
+        if trial == x:
+            break
+        x = trial if lower < trial < upper else 0.5 * (lower + upper)
+    else:
+        raise ValueError("Kepler anomaly did not converge")
 
-    x = initial_guess
-
-    for _ in range(max_iterations):
-        f = _kepler_residual(x, e, M)
-        df_dx = _kepler_residual_derivative(x, e)
-
-        if abs(f) < tolerance:
-            return x
-
-        if abs(df_dx) < 1e-12:
-            raise ValueError("Derivative too small")
-
-        x = x - f / df_dx
-
-    raise ValueError(f"Kepler equation did not converge (e={e}, M={M})")
+    if reflect:
+        x = 2. * np.pi - x
+    return np.copysign(turns + x, M)
 
 
 @conditional_njit
-def _sample_kick_velocity_cgs(kick, sigma):
-    """Return the natal-kick velocity in cm/s."""
+def _initial_state(a, ecc, mass, reff, mean_anomaly):
+    """Separation and relative velocity in the radial and prograde directions."""
+    if ecc < 1.:
+        # Keep one phase draw even on circular orbits for reproducible tracks.
+        mean = np.random.uniform(0., 2. * np.pi) if mean_anomaly is None else mean_anomaly
+        # Use the small signed angle near periapsis, including after a
+        # complete revolution. A residual sin(2 pi) is amplified by 1/(1-e).
+        phase = np.fmod(mean, 2. * np.pi)
+        if abs(phase) > np.pi:
+            phase -= np.copysign(2. * np.pi, phase)
+        anomaly = _solve_kepler_anomaly(ecc, phase)
+        ratio = (1. - ecc) + 2. * ecc * np.sin(0.5 * anomaly)**2
+        radial = ecc * np.sin(anomaly)
+    else:
+        if mean_anomaly is None:
+            if reff is None or not (0. < reff < np.inf and reff >= a * (ecc - 1.)):
+                raise ValueError("Hyperbolic sampling requires reff at least as large as periapsis")
+            # Uniform time inside the requested radius, on both branches.
+            h_max = np.arccosh(max(1., (reff / a + 1.) / ecc))
+            m_max = ecc * np.sinh(h_max) - h_max
+            mean = np.random.uniform(-m_max, m_max)
+        else:
+            mean = mean_anomaly
+        anomaly = _solve_kepler_anomaly(ecc, mean)
+        ratio = (ecc - 1.) + 2. * ecc * np.sinh(0.5 * anomaly)**2
+        radial = ecc * np.sinh(anomaly)
+
+    scale = np.sqrt(_GM * mass / a) / ratio
+    transverse = np.sqrt(abs(1. - ecc) * (1. + ecc))
+    return a * ratio, np.array([scale * radial, scale * transverse, 0.])
+
+
+@conditional_njit
+def _kick_velocity(kick, sigma):
     if kick is not None:
-        if kick.shape == (3,):
-            return kick * km
-        raise ValueError("'kick' is supposed to be a three-dimensional array.")
-
+        if kick.shape != (3,) or not np.isfinite(kick).all():
+            raise ValueError("A surviving star requires a finite three-component kick")
+        return kick.astype(np.float64)
     if sigma is not None:
-        if sigma >= 0.0:
-            sigma_cgs = sigma * km
-            return np.array([
-                np.random.normal(0.0, sigma_cgs),
-                np.random.normal(0.0, sigma_cgs),
-                np.random.normal(0.0, sigma_cgs)
-            ], dtype=np.float64)
-        raise ValueError("'sigma' is supposed to be a positive real number.")
-
-    return np.zeros(3, dtype=np.float64)
+        if not 0. <= sigma < np.inf:
+            raise ValueError("Kick dispersion must be finite and non-negative")
+        return sigma * np.random.standard_normal(size=3)
+    return np.zeros(3)
 
 
 @conditional_njit
-def _sample_initial_orbital_state_cgs(a_cgs, ecc, m_pre_cgs, reff):
-    """Sample pre-supernova separation and relative velocity in CGS units."""
-    c_cgs = a_cgs * ecc
-    b_cgs = np.sqrt(abs(a_cgs ** 2 - c_cgs ** 2))
-
-    if ecc == 1.0:
-        raise ValueError("ecc = 1 is not supported")
-
-    if ecc < 1.0:
-        mean_anomaly = np.random.uniform(0.0, 2.0 * np.pi)
-        elliptic_anomaly = _solve_kepler_anomaly(ecc, mean_anomaly)
-
-        cos_ea = np.cos(elliptic_anomaly)
-        sin_ea = np.sin(elliptic_anomaly)
-
-        R_initial_cgs = np.sqrt((a_cgs * cos_ea - c_cgs) ** 2 + (b_cgs * sin_ea) ** 2)
-        v_orb_rel_init = np.sqrt(G * m_pre_cgs * (2.0 / R_initial_cgs - 1.0 / a_cgs))
-
-        ecc_cos = ecc * cos_ea
-        denominator = 1.0 - ecc_cos * ecc_cos
-        ratio_1 = np.sqrt(ecc * ecc / denominator) * sin_ea
-        ratio_2 = np.sqrt((1.0 - ecc * ecc) / denominator)
-
-        return R_initial_cgs, v_orb_rel_init * ratio_1, v_orb_rel_init * ratio_2, 0.0
-
-    if reff is None or reff <= 0.0:
-        raise ValueError("ecc > 1 requires a positive reff")
-
-    r_effective_cgs = reff * R_sun
-    r2 = r_effective_cgs * r_effective_cgs
-
-    if r_effective_cgs >= a_cgs:
-        exp_H_effective = (np.sqrt(r2 + b_cgs ** 2) + np.sqrt(r2 - a_cgs ** 2)) / c_cgs
-    else:
-        exp_H_effective = 1.0
-
-    H_effective = np.log(exp_H_effective)
-    mean_anomaly = np.random.uniform(-H_effective, H_effective)
-    hyperbolic_anomaly = _solve_kepler_anomaly(ecc, mean_anomaly)
-
-    cosh_ha = np.cosh(hyperbolic_anomaly)
-    sinh_ha = np.sinh(hyperbolic_anomaly)
-
-    R_initial_cgs = np.sqrt((c_cgs - a_cgs * cosh_ha) ** 2 + (b_cgs * sinh_ha) ** 2)
-    v_orb_rel_init = np.sqrt(G * m_pre_cgs * (2.0 / R_initial_cgs + 1.0 / a_cgs))
-
-    denominator = (ecc * cosh_ha) ** 2 - 1.0
-    ratio_1 = np.sqrt(ecc ** 2 / denominator) * sinh_ha
-    ratio_2 = np.sqrt((ecc ** 2 - 1.0) / denominator)
-
-    return R_initial_cgs, v_orb_rel_init * ratio_1, v_orb_rel_init * ratio_2, 0.0
+def _outgoing_velocity(velocity, transverse, potential, speed, ex, et):
+    """Relative velocity on the outgoing asymptote, including gravitational deflection."""
+    # In the (radial, transverse) basis the eccentricity vector is (ex, et).
+    # Rotate its unit vector by the outgoing true anomaly at infinity:
+    # cos(nu_inf) = -1/e, sin(nu_inf) = h v_inf / (GM e).
+    w = speed * transverse / potential
+    scale = speed / (ex * ex + et * et)
+    radial = scale * (-ex - w * et)
+    tangential = scale * (-et + w * ex)
+    if transverse == 0.:
+        return np.array([speed, 0., 0.])
+    return np.array([radial, tangential * (velocity[1] / transverse),
+                     tangential * (velocity[2] / transverse)])
 
 
 @conditional_njit
 def post_supernova_orbit(
-    a: float | int,
-    ecc: float | int,
-    m1_pre: float | int,
-    m2_pre: float | int,
-    m1_post: float | int | None = None,
-    m2_post: float | int | None = None,
-    kick: np.ndarray | None = None,
-    sigma: float | int | None = None,
-    impact: float | int = 0.0,
-    reff: float | None = None,
-    kick2: np.ndarray | None = None,
+    a, ecc, m1_pre, m2_pre, m1_post=None, m2_post=None, kick=None, sigma=None,
+    impact=0., reff=None, kick2=None, mean_anomaly=None,
 ):
-    """Calculate post-supernova binary orbital parameters.
+    """Apply both impulses at a single orbital phase.
 
-    Parameters
-    ----------
-    a : float | int
-        Initial semi-major axis [R_sun].
-    ecc : float | int
-        Initial eccentricity.
-    m1_pre : float | int
-        Exploding-star mass before the supernova [M_sun].
-    m2_pre : float | int
-        Companion mass before the supernova [M_sun].
-    m1_post : float | int | None, default=None
-        Remnant mass after the supernova [M_sun]. If None, use m1_pre.
-    m2_post : float | int | None, default=None
-        Companion mass after the supernova [M_sun]. If None, use m2_pre.
-    kick : np.ndarray | None, default=None
-        Natal-kick velocity vector of the exploding star [km/s], shape (3,).
-    kick2 : np.ndarray | None, default=None
-        Simultaneous natal-kick velocity of the companion [km/s], shape (3,).
-        Both kick vectors are expressed in the same orbital frame. The relative
-        velocity therefore receives ``kick - kick2``.
-    sigma : float | int | None, default=None
-        One-dimensional Gaussian sigma [km/s] used to draw a random kick when
-        kick is not provided.
-    impact : float | int, default=0.0
-        Impact velocity received by the companion [km/s], following
-        Tauris et al. (1998).
-    reff : float | None, default=None
-        Effective gravitational radius [R_sun]. Required for ecc > 1.
+    Masses use M_sun. The positive magnitude of the semi-major axis and
+    the hyperbolic sampling radius reff use R_sun. Velocities use km/s.
+    +x points from body 2 to body 1, +y is prograde and +z follows the
+    initial orbital angular momentum. Both kicks use this same frame.
+    The companion impact acts along -x. If kick is absent, sigma gives
+    the one-dimensional Gaussian dispersion. Optional mean_anomaly is
+    in radians. Otherwise sample uniformly in time.
 
-    Returns
-    -------
-    state : str | None
-        Orbital state:
-        - Bound binary: 'bound'
-        - Disrupted binary: 'disrupted'
-        - Ia SN: None
-    a_output : float | None
-        Post-supernova semi-major axis [R_sun].
-        - Bound/disrupted systems: float
-        - Ia SN: None
-    ecc_output : float | None
-        Post-supernova eccentricity.
-        - Bound/disrupted systems: float
-        - Ia SN: None
-    h_orbit_output : float | None
-        Scalar post-supernova orbital angular momentum [M_sun R_sun^2 / yr].
-        - Bound/disrupted systems: float
-        - Ia SN: None
-    closest_approach : float
-        Post-supernova closest approach [R_sun].
-        - Bound/disrupted systems: float
-        - Ia SN: None
-    vc_offset : np.ndarray | None
-        Center-of-mass velocity offset [km/s].
-        - Bound binary: np.ndarray
-        - Disrupted binary/Ia SN: None
-    v1_runaway : np.ndarray | None
-        Runaway velocity of the remnant [km/s].
-        - Bound binary: None
-        - Disrupted binary/Ia SN: np.ndarray
-    v2_runaway : np.ndarray | None
-        Runaway velocity of the companion [km/s].
-        - Bound binary: None
-        - Disrupted binary/Ia SN: np.ndarray
-    radial_motion : str | None
-        Post-supernova radial-motion trend ('closing' or 'leaving').
-        - Bound binary/Ia SN: None
-        - Disrupted binary: str
-
-    Notes
-    -----
-    - Coordinate convention: +x points from the companion to the exploding
-      star, and +z follows the orbital angular-momentum direction.
-    - The input kick vector must use this same coordinate convention.
-    - Parabolic orbits (ecc = 1) are not supported.
+    Return (state, |a|, e, J, closest_future_distance, recoil, v1, v2, trend).
+    J is the total orbital angular momentum in M_sun R_sun²/yr. All
+    velocities refer to the original barycentre. Bound pairs return
+    their recoil. Disrupted pairs return individual velocities at
+    infinity and a radial trend. Marginal escape has infinite |a| and
+    zero relative speed at infinity. Complete destruction gives state
+    None and only the surviving velocity, if any.
     """
-    # Default parameter handling.
+    if not (0. < a < np.inf and 0. <= ecc < np.inf and ecc != 1.):
+        raise ValueError("Initial orbit requires finite a > 0 and e >= 0 with e != 1")
     if m1_post is None:
         m1_post = m1_pre
     if m2_post is None:
         m2_post = m2_pre
+    if not (0. < m1_pre < np.inf and 0. < m2_pre < np.inf
+            and 0. <= m1_post < np.inf and 0. <= m2_post < np.inf):
+        raise ValueError("Initial masses must be positive and remnant masses non-negative and finite")
+    if not 0. <= impact < np.inf:
+        raise ValueError("Impact speed must be finite and non-negative")
 
-    # Convert to base CGS units.
-    m1_pre_cgs: float  = m1_pre * M_sun
-    m2_pre_cgs: float = m2_pre * M_sun
-    m1_post_cgs: float = m1_post * M_sun
-    m2_post_cgs: float = m2_post * M_sun
-    m_pre_cgs: float = m1_pre_cgs + m2_pre_cgs
-    m_post_cgs: float = m1_post_cgs + m2_post_cgs
+    initial_mass = m1_pre + m2_pre
+    mass = m1_post + m2_post
+    # A destroyed star has no kick. In particular its saved kick may be NaN.
+    dv1 = _kick_velocity(kick, sigma) if m1_post > 0. else np.zeros(3)
+    dv2 = _kick_velocity(kick2, None) if m2_post > 0. else np.zeros(3)
+    dv2[0] -= impact
+    radius, initial = _initial_state(a, ecc, initial_mass, reff, mean_anomaly)
+    if m1_post == 0. or m2_post == 0.:
+        v1 = (m2_pre / initial_mass) * initial + dv1 if m1_post > 0. else None
+        v2 = -(m1_pre / initial_mass) * initial + dv2 if m2_post > 0. else None
+        return None, None, None, None, None, None, v1, v2, None
 
-    a_cgs: float = a * R_sun
+    # Momentum balance, including the recoil from symmetric mass loss.
+    blaauw = (m1_post * m2_pre - m2_post * m1_pre) / initial_mass
+    recoil = (blaauw * initial + m1_post * dv1 + m2_post * dv2) / mass
+    impulse = dv1 - dv2
+    velocity = initial + impulse
+    transverse = np.hypot(velocity[1], velocity[2])
+    h = radius * transverse
+    angular_momentum = (m1_post * m2_post / mass) * h * _J_UNIT
 
-    kick_cgs = _sample_kick_velocity_cgs(kick, sigma)
-    kick2_cgs = _sample_kick_velocity_cgs(kick2, None)
+    # Twice the specific energy. Advance from the known pre-SN energy
+    # to avoid catastrophic cancellation for very eccentric initial orbits.
+    before = (-1. if ecc < 1. else 1.) * _GM * initial_mass / a
+    loss = 2. * _GM * (initial_mass - mass) / radius
+    work = np.dot(impulse, initial + velocity)
+    energy = before + loss + work
+    if abs(energy) <= 16. * _EPS * (abs(before) + abs(loss) + abs(work)):
+        energy = 0.
+    potential = _GM * mass / radius
+    ex = transverse**2 / potential - 1.
+    et = -velocity[0] * transverse / potential
+    eccentricity = np.hypot(ex, et)
+    periapsis = h**2 / (_GM * mass * (1. + eccentricity))
 
-    # Impact velocity (km/s -> cm/s).
-    impact_cgs: float = impact * km  # cm/s
+    if energy < 0.:
+        if transverse == 0.:
+            raise ValueError("A radial bound collision has no regular binary orbit")
+        if initial_mass == mass and impulse[0] == 0. and impulse[1] == 0. and impulse[2] == 0.:
+            return 'bound', a, ecc, angular_momentum, a * (1. - ecc), recoil, None, None, None
+        axis = -_GM * mass / energy
+        # Only clip rounding at the representable upper end of an ellipse.
+        eccentricity = min(eccentricity, np.nextafter(1., 0.))
+        return 'bound', axis, eccentricity, angular_momentum, periapsis, recoil, None, None, None
 
-    R_initial_cgs, v_orb_rel_init_x, v_orb_rel_init_y, v_orb_rel_init_z = (
-        _sample_initial_orbital_state_cgs(a_cgs, ecc, m_pre_cgs, reff)
-    )
-
-    # Pre-supernova position, relative velocity, and component orbital velocity.
-    R_vec_cgs = np.array([R_initial_cgs, 0.0, 0.0], dtype=np.float64)
-
-    v_rel_pre_SN_cgs = np.array([v_orb_rel_init_x, v_orb_rel_init_y, v_orb_rel_init_z], dtype=np.float64)
-
-    v_orb1_pre_SN_cgs = m2_pre_cgs / m_pre_cgs * v_rel_pre_SN_cgs
-    v_orb2_pre_SN_cgs = -m1_pre_cgs / m_pre_cgs * v_rel_pre_SN_cgs
-
-    # print("Relative position vector", R_vec_cgs)
-
-    # Impact velocity handling.
-    if impact_cgs >= 0.0:
-        impact_vec_cgs = -(impact_cgs / R_initial_cgs) * R_vec_cgs
-    else:
-        raise ValueError("impact must be non-negative")
-
-    # Complete stellar disruption, as in Ia or PISN.
-    if m1_post == 0.0:
-        state = None
-        a_output = None
-        ecc_output = None
-        h_orbit_output = None
-        closest_approach = None
-        vc_offset = None
-        v1_runaway = None
-        v2_runaway = (v_orb2_pre_SN_cgs + impact_vec_cgs) / km
-        radial_motion = None
-        return state, a_output, ecc_output, h_orbit_output, closest_approach, vc_offset, v1_runaway, v2_runaway, radial_motion
-
-    v_rel_post_SN_cgs = v_rel_pre_SN_cgs + kick_cgs - kick2_cgs - impact_vec_cgs
-    v_rel_norm_cgs = np.sqrt(v_rel_post_SN_cgs[0] ** 2 + v_rel_post_SN_cgs[1] ** 2 + v_rel_post_SN_cgs[2] ** 2)
-    # print("Post-supernova relative velocity vector", v_rel_post_SN_cgs)
-
-    # Angular momentum.
-    # Specific angular momentum (cm^2/s).
-    h_specific_cgs = np.cross(R_vec_cgs, v_rel_post_SN_cgs)
-    h_norm_cgs = np.sqrt(h_specific_cgs[0] ** 2 + h_specific_cgs[1] ** 2 + h_specific_cgs[2] ** 2)
-
-    # Total orbital angular momentum = reduced mass x specific angular momentum (g cm^2/s).
-    mu_cgs = (m1_post_cgs * m2_post_cgs) / m_post_cgs  # Reduced mass (g).
-    h_orbit_cgs = mu_cgs * h_specific_cgs
-
-    # Convert to M_sun R_sun^2 / yr; only the scalar magnitude is returned.
-    h_orbit_output = h_orbit_cgs / (M_sun * R_sun ** 2 / sec_per_year)
-    h_orbit_output = np.sqrt(h_orbit_output[0] ** 2 + h_orbit_output[1] ** 2 + h_orbit_output[2] ** 2)
-
-    # print("Specific angular momentum:", h_specific_cgs, h_norm_cgs)
-    # print("Total orbital angular momentum (M_sun R_sun^2 / yr):", h_orbit_output)
-
-    # Center-of-mass velocity.
-    v_com_cgs = (
-            (m1_post_cgs * (v_orb1_pre_SN_cgs + kick_cgs) +
-             m2_post_cgs * (v_orb2_pre_SN_cgs + kick2_cgs + impact_vec_cgs)) / m_post_cgs
-    )
-    # print("Center-of-mass velocity:", v_com_cgs)
-
-    # Orbital energy and eccentricity.
-    E_orb_rel_cgs = 0.5 * v_rel_norm_cgs * v_rel_norm_cgs - G * m_post_cgs / R_initial_cgs
-    h2_cgs = h_norm_cgs ** 2
-    ecc2_kick = 2.0 * E_orb_rel_cgs * h2_cgs / (G * m_post_cgs) ** 2 + 1.0
-    if ecc2_kick < 0.0:
-        if ecc2_kick > -1e-10:
-            ecc2_kick = 0.0
-        else:
-            raise ValueError(f"Invalid post-supernova eccentricity squared: {ecc2_kick}")
-    ecc_kick = np.sqrt(ecc2_kick)
-    
-    # Determine whether the binary is disrupted.
-    R_dot_v_cgs = np.dot(R_vec_cgs, v_rel_post_SN_cgs)
-
-    # Helper constants.
-    GM_h2 = G * m_post_cgs / h2_cgs
-    A_const = 1.0 / R_initial_cgs - GM_h2
-    B_const = -R_dot_v_cgs / (h_norm_cgs * R_initial_cgs)
-    Delta = A_const * A_const + B_const * B_const - (GM_h2) ** 2
-
-    if Delta > 0:  # Hyperbolic orbit -> disrupted binary.
-        sin_phi = (-GM_h2 * B_const + np.sqrt(Delta) * A_const) / (A_const * A_const + B_const * B_const)
-        cos_phi = (-GM_h2 * A_const - np.sqrt(Delta) * B_const) / (A_const * A_const + B_const * B_const)
-
-        v_rel_final_cgs = np.sqrt(v_rel_norm_cgs * v_rel_norm_cgs - 2.0 * G * m_post_cgs / R_initial_cgs)
-
-        k_const = v_rel_final_cgs * (cos_phi - R_dot_v_cgs * sin_phi / h_norm_cgs) / R_initial_cgs
-        l_const = R_initial_cgs * v_rel_final_cgs * sin_phi / h_norm_cgs
-
-        v_rel_final_vec_cgs = k_const * R_vec_cgs + l_const * v_rel_post_SN_cgs
-
-        # Final velocities.
-        v1_final_cgs = m2_post_cgs / m_post_cgs * v_rel_final_vec_cgs + v_com_cgs
-        v2_final_cgs = -m1_post_cgs / m_post_cgs * v_rel_final_vec_cgs + v_com_cgs
-
-        a_kick_cgs = 1.0 / (GM_h2 * (ecc_kick * ecc_kick - 1.0))
-
-        state = 'disrupted'
-        if R_dot_v_cgs >= 0.0:
-            radial_motion = "leaving"
-            closest_approach = R_initial_cgs / R_sun
-        else:
-            radial_motion = "closing"
-            closest_approach = a_kick_cgs * (ecc_kick - 1.0) / R_sun
-
-        ecc_output = ecc_kick
-        a_output = a_kick_cgs / R_sun
-        vc_offset = None
-        v1_runaway = v1_final_cgs / km  # cm/s -> km/s
-        v2_runaway = v2_final_cgs / km
-
-    elif Delta < 0:  # Elliptic orbit -> bound binary.
-        a_kick_cgs = 1.0 / (GM_h2 * (1.0 - ecc_kick * ecc_kick))
-
-        state = 'bound'
-        radial_motion = None
-        closest_approach = a_kick_cgs * (1.0 - ecc_kick) / R_sun
-        ecc_output = ecc_kick
-        a_output = a_kick_cgs / R_sun
-        vc_offset = v_com_cgs / km  # cm/s -> km/s
-        v1_runaway = None
-        v2_runaway = None
-
-    else:  # Delta == 0, parabolic orbit (rare).
-        raise ValueError("Parabolic orbit (ecc = 1) is not supported")
-
-    return state, a_output, ecc_output, h_orbit_output, closest_approach, vc_offset, v1_runaway, v2_runaway, radial_motion
-
-# @njit
-# def run():
-#     # result = post_supernova_orbit(a = 2000, ecc = 0, m1_pre = 10, m2_pre = 8, m1_post = 1.4, m2_post = 7, kick = np.array([100., 100., 200.]), impact=20)
-#     result = post_supernova_orbit(a = 1000, ecc = 0, m1_pre = 10, m2_pre = 1.4, m1_post = 10, m2_post = 10, kick = np.array([0., 0., 100.]), )
-#
-#     print(result)
-#     jorb = result[3]
-#     print(jorb)
-#
-# run()
+    closing = velocity[0] < 0.
+    closest = periapsis if closing else radius
+    trend = 'closing' if closing else 'leaving'
+    axis = _GM * mass / energy if energy > 0. else np.inf
+    eccentricity = max(1., eccentricity) if energy > 0. else 1.
+    relative = _outgoing_velocity(velocity, transverse, potential, np.sqrt(energy), ex, et)
+    v1 = recoil + (m2_post / mass) * relative
+    v2 = recoil - (m1_post / mass) * relative
+    return 'disrupted', axis, eccentricity, angular_momentum, closest, None, v1, v2, trend

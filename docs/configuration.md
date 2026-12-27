@@ -46,6 +46,29 @@ All four accept `data_dir`, `max_evolution_time`, `max_evolution_steps`,
 13,000 Myr and 20,000 saved steps. For individual binaries, set
 `star_output_columns` for the two component CSV files.
 
+### Starting at an evolved phase
+
+`SSEConfig.star_type` and `BSEConfig.type1` / `type2` use the same codes.
+
+| Code | Starting model |
+| --- | --- |
+| 0, 1 | Hydrogen main sequence. The mass and metallicity determine the MS subtype. |
+| 2, 3, 4 | Hertzsprung gap, first giant branch, core helium burning |
+| 5, 6 | Early AGB, thermally pulsing AGB |
+| 7, 8, 9 | Helium main sequence, helium Hertzsprung gap, helium giant branch |
+| 10, 11, 12 | He, CO, ONe white dwarf |
+| 13, 14 | Neutron star, black hole |
+
+For example, `SSEConfig(mass=3., metallicity=0.02, star_type=3)`
+starts at the base of the giant branch. Output time starts at zero
+and measures elapsed Myr from that point. The input mass sets both
+the current mass and the initial track mass. No earlier wind loss,
+mass transfer or spin history is reconstructed. In a binary the two
+starting phases are independent and do not imply coeval progenitors.
+To model coeval evolution from birth, start both stars on the MS.
+If a track skips the requested giant phase, initialization reports
+an error in the run summary and failure CSV.
+
 ### Choosing JIT compilation
 
 Set `jit_enabled` directly on the program configuration. You can reuse the

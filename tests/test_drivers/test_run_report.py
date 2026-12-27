@@ -111,6 +111,38 @@ def test_individual_tracks_and_step_exhaustion(tmp_path, config):
     assert float(row["last_saved_time_myr"]) == 0. and int(row["steps"]) == 1
 
 
+@pytest.mark.parametrize("config, files", [
+    (SSEConfig(), ("star.csv",)),
+    (BSEConfig(period=100.), ("star1.csv", "star2.csv")),
+])
+def test_stellar_csv_includes_fraction_of_critical_spin(tmp_path, config, files):
+    data = run(replace(config, max_evolution_time=1.), workspace=tmp_path)
+    for name in files:
+        with (data / name).open(newline="") as stream:
+            rows = csv.DictReader(stream)
+            assert rows.fieldnames.index("spin_ratio") == rows.fieldnames.index("spin") + 1
+            assert 0. < float(next(rows)["spin_ratio"]) < 1.
+            assert all(0. <= float(row["spin_ratio"]) <= 1. for row in rows)
+
+
+def test_population_can_filter_and_export_spin_ratio(tmp_path):
+    single = _population(m_range=(0.8, 1.2), simplify_output=False,
+                         targets=[{"filename": "rotating", "star": "spin_ratio > 0"}])
+    data = run(single, workspace=tmp_path)
+    rows = np.load(data / "rotating_Z002.npy")
+    assert rows.dtype.names.index("spin_ratio") == rows.dtype.names.index("spin") + 1
+    assert len(rows) and np.all((rows["spin_ratio"] > 0.) & (rows["spin_ratio"] <= 1.))
+
+    binary = _population(POPBINConfig, m1_range=(2., 4.), m2_range=(0.5, 1.),
+                         targets=[{"filename": "pair", "star1": "spin_ratio > 0"}],
+                         output_columns={"binary": ["time"], "star1": ["spin_ratio"], "star2": ["spin_ratio"]})
+    data = run(binary, workspace=tmp_path)
+    rows = np.load(data / "pair_Z002.npy")
+    assert len(rows)
+    for name in ("star1_spin_ratio", "star2_spin_ratio"):
+        assert np.all((rows[name] >= 0.) & (rows[name] <= 1.))
+
+
 def test_multibatch_failure_and_no_matches_are_distinct(tmp_path):
     config = _population(POPBINConfig, metallicity=[.01, .04], max_evolution_steps=1,
                          targets=[{"filename": "rare", "binary": "m1 > 500"}])
@@ -261,3 +293,33 @@ def test_merge_failure_does_not_claim_rows(tmp_path, monkeypatch):
     report = _read(tmp_path)
     assert report["status"] == "failed" and "output unavailable" in report["error"]
     assert report["matched_systems"] == 3 and report["output_rows"] == 0
+
+
+def test_requested_component_phases_reach_bse_csv(tmp_path):
+    config = BSEConfig(type1=3, m1=3., type2=9, m2=1., sep=1.e5, max_evolution_time=0.001)
+    data = run(config, workspace=tmp_path)
+    first = {}
+    for name in ("binary", "star1", "star2"):
+        with (data / f"{name}.csv").open(newline="") as stream:
+            first[name] = next(csv.DictReader(stream))
+    for key, number, phase in (("star1", 1, "GB"), ("star2", 2, "HeGB")):
+        assert first[key]["type"] == first["binary"][f"type{number}"] == phase
+        assert float(first[key]["time"]) == float(first["binary"]["time"]) == 0.
+
+
+def test_absent_initial_phase_is_reported_before_first_row(tmp_path):
+    with pytest.raises(ValueError, match="absent"):
+        run(SSEConfig(star_type=3, mass=20.), workspace=tmp_path)
+    assert _read(tmp_path)["evolution_failures"] == 1
+    failure, = _failures(tmp_path)
+    assert failure["stage"] == "evolution" and "absent" in failure["reason"]
+    assert int(failure["steps"]) == 0 and not failure["last_saved_time_myr"]
+
+
+def test_step_exhaustion_during_collision_keeps_partial_output(tmp_path):
+    data = run(BSEConfig(m1=2., m2=1., period=0.01, max_evolution_steps=1), workspace=tmp_path)
+    assert _read(tmp_path)["step_limit_reached"] == 1
+    for name in ("binary", "star1", "star2"):
+        with (data / f"{name}.csv").open(newline="") as stream:
+            row, = csv.DictReader(stream)
+        assert float(row["time"]) == 0.

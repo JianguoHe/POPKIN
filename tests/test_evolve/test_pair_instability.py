@@ -29,7 +29,7 @@ class PairInstabilityTests(unittest.TestCase):
                     star = SingleStar(1, z, mass)
                     self.assertEqual(star.mass0, mass)
                     self.assertGreater(star.L, previous_luminosity)
-                    self.assertTrue(np.all(np.isfinite([star.L, star.R, star.tm, star.tn])))
+                    self.assertTrue(np.all(np.isfinite([star.L, star.R, star.t_ms, star.tn])))
                     self.assertGreater(star.tn, star.tscls[2])
                     previous_luminosity = star.L
 
@@ -130,8 +130,7 @@ class PairInstabilityTests(unittest.TestCase):
         post_total = primary.mass + companion.mass
         self.assertAlmostEqual(binary.ecc, (pre_total - post_total) / post_total, delta=1e-9)
         expected_sep = 1e5 * post_total / (2.0 * post_total - pre_total)
-        # The existing period/separation constants differ from the cgs solver by about 5 ppm.
-        self.assertAlmostEqual(binary.sep / expected_sep, 1.0, delta=1e-5)
+        self.assertAlmostEqual(binary.sep / expected_sep, 1.0, delta=1e-12)
 
     def test_pisn_removes_either_binary_component(self):
         for exploding_index in (0, 1):

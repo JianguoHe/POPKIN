@@ -481,6 +481,13 @@ Select fields with `output_columns`. Population runs also accept
 `"npy"`. The output manager writes intermediate batches and merges them
 after all workers finish. Individual evolution tracks are CSV files.
 
+In the default stellar columns, `spin_ratio` follows `spin`. It gives
+the angular velocity as a fraction of the surface Keplerian value.
+For example, `spin_ratio >= 0.8` selects stars rotating at or above
+80% of critical rotation. The fraction lies in [0, 1] and is zero for
+a massless remnant. In POPBIN, select `spin_ratio` under `star1` or
+`star2` to write `star1_spin_ratio` or `star2_spin_ratio`.
+
 Each entry in `targets` needs a unique base
 `filename`. Both `milky_way` and `cosmos` use that name directly, for example
 `BH.parquet`. With `environment=None`, each metallicity gets

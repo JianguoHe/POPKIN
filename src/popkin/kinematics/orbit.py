@@ -210,7 +210,7 @@ class OrbitIntegrator:
 
             # Orbit integration.
             if self.obj_type == 'binary':
-                self.integrate_binary(ini_o, single_birth=single_birth)
+                self.integrate_binary(ini_o)
                 if 'v_pec_i' in self.base_columns:
                     for col in ['v_pec_i', 'star1_v_pec_i', 'star2_v_pec_i']:
                         self.orbit_data[col][start:end] = self.orbit_v_pec_i[col][start:end]
@@ -261,61 +261,22 @@ class OrbitIntegrator:
                         self.orbit_data[f'{prefix}{col}'][mask] = getattr(analyzer, col)
 
     # @timer
-    def integrate_binary(
-            self,
-            ini_o: Orbit,
-            *, single_birth: bool = False,
-    ) -> None:
-        """Integrate a binary-system orbit."""
+    def integrate_binary(self, ini_o: Orbit) -> None:
+        """Integrate the barycentre up to disruption, then follow each survivor."""
+        bound = self.data['bound']
+        if np.all(bound):
+            self.integrate_segments(ini_o, 'binary')
+            return
 
-        # Binary remains bound throughout evolution.
-        if np.all(self.data['bound']):
-            self.integrate_segments(ini_o=ini_o, integration_target='binary')
-        # Binary is already unbound or merged at the first timestep.
-        elif np.any((self.data['time'] == 0) & (~self.data['bound'])):
-            # Handle the disrupted state directly.
-            mask = ~self.data['bound']
-            # Star 2 is gone; integrate only star 1.
-            if np.all(self.data['type2'][mask] == 'massless'):
-                self.integrate_segments(ini_o=ini_o, integration_target='star1')
-            # Star 1 is gone; integrate only star 2.
-            elif np.all(self.data['type1'][mask] == 'massless'):
-                self.integrate_segments(ini_o=ini_o, integration_target='star2')
-            else:
-                raise ValueError(
-                    "Invalid disrupted-binary state. If the binary is unbound at the first timestep, "
-                    "exactly one component should be massless."
-                )
-        # Binary starts bound and later becomes disrupted or merged.
-        else:
-            # Evolve the center of mass up to the disruption time, including
-            # any gap between the last bound output and the disruption row.
-            mask = ~self.data['bound']
-            disruption_time = self.data['time'][mask][0] if single_birth else None
-            o = self.integrate_segments(ini_o=ini_o, integration_target='binary', end_at=disruption_time)
+        first = np.flatnonzero(~bound)[0]
+        if first:
+            ini_o = self.integrate_segments(ini_o, 'binary', end_at=self.data['time'][first])
+        # Both components start from the same pre-disruption phase space.
+        # Their first velocity offsets use the same rotation (same row seed).
+        for target, column in (('star1', 'type1'), ('star2', 'type2')):
+            if self.data[column][first] != 'massless':
+                self.integrate_segments(ini_o, target)
 
-            # Then integrate the disrupted components.
-            random_seed = self.base_seed * 1_000_000 + np.where(mask)[0][0]
-            if self.data['type1'][mask][0] != 'massless':
-                offset = np.array([
-                    self.data['v1_offset_x'][mask][0],
-                    self.data['v1_offset_y'][mask][0],
-                    self.data['v1_offset_z'][mask][0]
-                ])
-                v_off = rotate_velocity_offset_to_galactocentric(v_offset=offset, random_seed=random_seed) / 220
-                o1 = Orbit(o.vxvv.flatten() + np.array([0, v_off[0], v_off[1], 0, v_off[2], 0]), ro=8., vo=220.)
-                self.integrate_segments(ini_o=o1, integration_target='star1')
-            if self.data['type2'][mask][0] != 'massless':
-                offset = np.array([
-                    self.data['v2_offset_x'][mask][0],
-                    self.data['v2_offset_y'][mask][0],
-                    self.data['v2_offset_z'][mask][0]
-                ])
-                v_off = rotate_velocity_offset_to_galactocentric(v_offset=offset, random_seed=random_seed) / 220
-                o2 = Orbit(o.vxvv.flatten() + np.array([0, v_off[0], v_off[1], 0, v_off[2], 0]), ro=8., vo=220.)
-                self.integrate_segments(ini_o=o2, integration_target='star2')
-
-    # @timer
     def integrate_segments(
             self,
             ini_o: Orbit,
@@ -333,11 +294,11 @@ class OrbitIntegrator:
             orbit_cols_prefix = ''
         elif integration_target == 'star1':
             check_columns = ['v1_offset_x', 'v1_offset_y', 'v1_offset_z']  # Star-1 offset velocity.
-            mask = ~self.data['bound']
+            mask = ~self.data['bound'] & (self.data['type1'] != 'massless')
             orbit_cols_prefix = 'star1_'
         elif integration_target == 'star2':
             check_columns = ['v2_offset_x', 'v2_offset_y', 'v2_offset_z']  # Star-2 offset velocity.
-            mask = ~self.data['bound']
+            mask = ~self.data['bound'] & (self.data['type2'] != 'massless')
             orbit_cols_prefix = 'star2_'
         elif integration_target == 'single':
             check_columns = ['v_kick_x', 'v_kick_y', 'v_kick_z']  # Single-star kick velocity.
@@ -351,37 +312,27 @@ class OrbitIntegrator:
         if track_end is not None:
             mask[track_end + 1:] = False
 
-        # Locate rows with a velocity offset.
-        filtered_data = self.data[mask]
-        has_offset = ~np.isnan(filtered_data[check_columns[0]])
-        non_zero_indices = np.where(has_offset)[0]
-        non_zero_indices = non_zero_indices[non_zero_indices != 0]
+        filtered_indices = np.flatnonzero(mask)
+        if not len(filtered_indices):
+            return o
+        filtered_data = self.data[filtered_indices]
+        # Apply each impulse at the START of its own segment. The previous
+        # segment reaches the same time without receiving that impulse.
+        # This also covers a first-row disruption or a last-row recoil.
+        has_offset = np.isfinite(filtered_data[check_columns[0]])
+        starts = np.r_[0, np.flatnonzero(has_offset[1:]) + 1]
+        ends = np.r_[starts[1:], len(filtered_indices) - 1]
+        for start, end in zip(starts, ends, strict=True):
+            if has_offset[start]:
+                offset = np.array([filtered_data[col][start] for col in check_columns])
+                seed = self.base_seed * 1_000_000 + filtered_indices[start]
+                velocity = rotate_velocity_offset_to_galactocentric(offset, random_seed=seed)
+                initial = o.vxvv[0].copy()
+                initial[[1, 2, 4]] += velocity / VO_KMS
+                o = Orbit(initial, ro=RO_KPC, vo=VO_KMS)
 
-        # Build integration time segments from velocity-offset rows.
-        if len(non_zero_indices) == 0:
-            # Single time segment.
-            time_segments = [(0, len(filtered_data) - 1)]
-        elif len(non_zero_indices) <= 2:
-            # Initial segment.
-            time_segments = [(0, non_zero_indices[0])]
-            # Middle segments.
-            for i in range(len(non_zero_indices) - 1):
-                time_segments.append((non_zero_indices[i], non_zero_indices[i + 1]))
-            # Final segment.
-            time_segments.append((non_zero_indices[-1], len(filtered_data) - 1))
-        else:
-            raise ValueError("Orbit integration supports at most two velocity-offset events per segment.")
-        # print('time_segments:', time_segments)
-        # print(integration_target, non_zero_indices, time_segments)
-        # print(f"integrate_segment_{integration_target} time segments: {time_segments}")
-
-        # Segment integration.
-        filtered_indices = np.where(mask)[0]
-        for integrate_start, integrate_end in time_segments:
-            orig_idx = filtered_indices[integrate_start:integrate_end + 1]
+            orig_idx = filtered_indices[start:end + 1]
             times = self.data['time'][orig_idx]
-            # A kick at the last saved age can leave a one-row segment.
-            # Galpy needs at least two distinct times for integration.
             if times[-1] > times[0]:
                 unique_times, inverse = np.unique(times, return_inverse=True)
                 state = self._integrate_galactic_segment(o, unique_times - self._clock_origin_myr)[inverse]
@@ -389,21 +340,7 @@ class OrbitIntegrator:
                 state = np.broadcast_to(o.vxvv[0], (len(orig_idx), 6))
             for column, values in zip(('R', 'vR', 'vT', 'z', 'vz', 'phi'), state.T, strict=True):
                 self.orbit_pos_vel_temp[f'{orbit_cols_prefix}{column}'][orig_idx] = values
-
-            last_R, last_vR, last_vT, last_z, last_vz, last_phi = state[-1]
-
-            # Rotate the pre-SN center-of-mass-frame offset into the local (vR, vT, vz) basis.
-            random_seed = self.base_seed * 1_000_000 + filtered_indices[integrate_end]
-            offset = np.array([filtered_data[col][integrate_end] for col in check_columns])
-            v_off = rotate_velocity_offset_to_galactocentric(v_offset=offset, random_seed=random_seed) / 220
-
-            last_vR += v_off[0]
-            last_vT += v_off[1]
-            last_vz += v_off[2]
-
-            # Update Orbit state.
-            o = Orbit([last_R, last_vR, last_vT, last_z, last_vz, last_phi], ro=8., vo=220.)
-
+            o = Orbit(state[-1], ro=RO_KPC, vo=VO_KMS)
 
         # Get the initial characteristic peculiar velocity for each system type.
         if 'v_pec_i' in self.base_columns:

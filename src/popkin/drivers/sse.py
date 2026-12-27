@@ -22,10 +22,11 @@ def sse(config: SSEConfig, report) -> None:
         extra={"console": True},
     )
 
-    star = SingleStar(type=config.star_type, mass=config.mass, Z=config.metallicity, index=config.index, **limits)
+    def create_track():
+        return SingleStar(config.star_type, config.metallicity, config.mass, config.index, **limits)
 
     with report.measure("processing"):
-        evolve_one(star, config, report)
+        star = evolve_one(create_track, config, report)
 
     with report.measure("output"):
         star_data = process_single_star_data(star)

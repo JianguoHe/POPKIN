@@ -8,6 +8,7 @@ from popkin.config import POPBINConfig
 from popkin.drivers._population import PopulationBatch, run_population
 from popkin.io.records import merge_structured_data
 from popkin.population.selection import search_popbin_source
+from popkin.runtime.jit import conditional_njit
 from popkin.stars import BinaryStar, SingleStar
 from popkin.tracks import process_binary_star_data, process_single_star_data
 
@@ -43,14 +44,17 @@ def popbin_main(batch: PopulationBatch, index: int) -> TrackResult:
     config = batch.config
     m1, m2, orbit_param, ecc, weight = batch.parameters[index]
     birth = batch.birth(index)
-    star1 = SingleStar(type=1, mass=m1, Z=birth.Z, index=index, max_evolution_steps=config.max_evolution_steps)
-    star2 = SingleStar(type=1, mass=m2, Z=birth.Z, index=index, max_evolution_steps=config.max_evolution_steps)
-    binary = create_binary(
-        star1, star2, orbit_param, ecc, index,
-        orbit_scheme=config.binary_orbit_scheme, end_time_myr=birth.end_time_myr,
-        max_steps=config.max_evolution_steps,
-    )
     outcome = TrackResult(index)
+    try:
+        star1 = SingleStar(type=1, mass=m1, Z=birth.Z, index=index, max_evolution_steps=config.max_evolution_steps)
+        star2 = SingleStar(type=1, mass=m2, Z=birth.Z, index=index, max_evolution_steps=config.max_evolution_steps)
+        binary = create_binary(
+            star1, star2, orbit_param, ecc, index,
+            orbit_scheme=config.binary_orbit_scheme, end_time_myr=birth.end_time_myr,
+            max_steps=config.max_evolution_steps,
+        )
+    except (ValueError, ArithmeticError) as exc:
+        return outcome.fail_initialization(birth.end_time_myr, exc)
     outcome.evolve(binary)
     if outcome.failure:
         return outcome
@@ -96,9 +100,22 @@ def popbin_main(batch: PopulationBatch, index: int) -> TrackResult:
     return outcome
 
 
+@conditional_njit
+def _compile_binary_kernels(binary):
+    """Group frequent calls for compilation only, without advancing a track."""
+    binary.save()
+    binary.stellar_wind()
+    binary.update()
+    binary.star1.update()
+
+
 def _warm_up(orbit_scheme):
+    # Compiling these methods before either constructor improved throughput on
+    # Apple Silicon. Use compile() so the calls above never run on a real binary.
+    _compile_binary_kernels.compile((BinaryStar.class_type.instance_type,))
     star = SingleStar(type=1, mass=2.0, Z=0.02, index=1)
-    create_binary(star, star, 1000.0, 0.0, 1, orbit_scheme=orbit_scheme,
+    companion = SingleStar(type=1, mass=1.0, Z=0.02, index=1)
+    create_binary(star, companion, 1000.0, 0.0, 1, orbit_scheme=orbit_scheme,
                   end_time_myr=star.max_evolution_time_myr, max_steps=star.max_evolution_steps).evolve()
 
 

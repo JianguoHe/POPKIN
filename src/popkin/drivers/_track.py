@@ -14,6 +14,12 @@ class TrackResult:
     orbit_seconds: float = 0.
     failure: dict | None = None
 
+    def fail_initialization(self, end_time_myr, error):
+        """Report a rejected initial model without pretending a row was saved."""
+        self.failure = dict(stage="evolution", reason=f"{type(error).__name__}: {error}",
+                            end_time_myr=end_time_myr, time_myr=0., steps=0, last_saved_time_myr=None)
+        return self
+
     def fail(self, track, stage, reason):
         if isinstance(reason, Exception):
             reason = f"{type(reason).__name__}: {reason}"
@@ -31,7 +37,7 @@ class TrackResult:
             track.evolve()
         except Exception as exc:
             self.fail(track, "step_limit" if track.step >= track.max_evolution_steps else "evolution", exc)
-            if propagate:
+            if propagate and self.failure["stage"] != "step_limit":
                 raise
         else:
             if not evolution_reached_endpoint(track):
@@ -43,7 +49,7 @@ class TrackResult:
             self.evolution_seconds = perf_counter() - start
 
 
-def evolve_one(track, config, report):
+def evolve_one(create_track, config, report):
     """Retain individual partial tracks for diagnosis and propagate exceptions."""
     result = TrackResult(config.index)
 
@@ -55,8 +61,12 @@ def evolve_one(track, config, report):
                     sep_rsun=config.sep, ecc=config.ecc)
 
     try:
-        result.evolve(track, propagate=True)
-    except Exception:
-        report.record(result, inputs)
+        track = create_track()
+    except (ValueError, ArithmeticError) as exc:
+        report.record(result.fail_initialization(config.max_evolution_time, exc), inputs)
         raise
-    report.record(result, inputs)
+    try:
+        result.evolve(track, propagate=True)
+    finally:
+        report.record(result, inputs)
+    return track

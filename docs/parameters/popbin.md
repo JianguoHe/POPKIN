@@ -182,12 +182,12 @@ Default value
             'v1_kick_y', 'v1_kick_z', 'v2_kick_x', 'v2_kick_y', 'v2_kick_z', 'jorb',
             'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_gr', 'edot', 'edot_wind',
             'edot_tide', 'edot_gr'],
- 'star1': ['R', 'R_core', 'L', 'M_conv_env', 'R_conv_env', 'spin', 'Teff', 'event',
-           'v_kick_x', 'v_kick_y', 'v_kick_z', 'mdot', 'mdot_wind', 'mdot_mt', 'jspin',
-           'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'],
- 'star2': ['R', 'R_core', 'L', 'M_conv_env', 'R_conv_env', 'spin', 'Teff', 'event',
-           'v_kick_x', 'v_kick_y', 'v_kick_z', 'mdot', 'mdot_wind', 'mdot_mt', 'jspin',
-           'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb']}
+ 'star1': ['R', 'R_core', 'L', 'M_conv_env', 'R_conv_env', 'spin', 'spin_ratio', 'Teff',
+           'event', 'v_kick_x', 'v_kick_y', 'v_kick_z', 'mdot', 'mdot_wind', 'mdot_mt',
+           'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb'],
+ 'star2': ['R', 'R_core', 'L', 'M_conv_env', 'R_conv_env', 'spin', 'spin_ratio', 'Teff',
+           'event', 'v_kick_x', 'v_kick_y', 'v_kick_z', 'mdot', 'mdot_wind', 'mdot_mt',
+           'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt', 'jdot_mb']}
 ```
 
 ```python

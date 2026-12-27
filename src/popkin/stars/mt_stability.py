@@ -1,158 +1,102 @@
-"""Mass-transfer stability criteria for main-sequence/subgiant donors."""
+"""Shao & Li (2014) stability fits for donors with an unevolved companion."""
 
 from popkin.runtime.jit import conditional_njit
 
 
 @conditional_njit
-def MT_stability_MS(type_donor, mass1i, mass2i, tbi, mass_accretion_model):
-    """Return the critical mass ratio for MS/subgiant donor stability.
+def stable_ms_transfer(donor_type, initial_mass, companion_mass, period_days, current_q, model):
+    """Evaluate the selected fit using birth masses in donor order and the initial period.
 
-    The fitting formulae follow Shao & Li (2014),
-    doi:10.1088/0004-637X/796/1/37.
-
-    Args:
-        type_donor: Donor stellar type.
-        mass1i: Initial donor mass [M_sun].
-        mass2i: Initial accretor mass [M_sun].
-        tbi: Initial orbital period [days].
-        mass_accretion_model: Mass-accretion efficiency scheme.
-
-    Returns:
-        Critical mass ratio. Large values mark stable regions in the adopted
-        fitting tables; zero marks unstable regions.
+    The fits use the initial mass ratio. POPKIN's fallback for a CHeB donor
+    outside the rotation-dependent fit uses the current ratio instead.
+    See Shao & Li (2014), doi:10.1088/0004-637X/796/1/37.
     """
-    if mass_accretion_model == 'rotation dependent':
-        return MT_MS_stability_model_1(type_donor, mass1i, mass2i, tbi)
-    elif mass_accretion_model == 'half accretion':
-        return MT_MS_stability_model_2(type_donor, mass1i, mass2i, tbi)
-    elif mass_accretion_model == 'thermal equilibrium':
-        return MT_MS_stability_model_3(type_donor, mass1i, mass2i, tbi)
+    q = initial_mass / companion_mass
+    if model == 'rotation dependent':
+        if donor_type == 4 and initial_mass < 12.:
+            return current_q <= 3.
+        return q <= _rotation_q_limit(initial_mass, period_days)
+    if model == 'half accretion':
+        return _stable_half_accretion(donor_type, initial_mass, period_days, q)
+    if model == 'thermal equilibrium':
+        return q <= _thermal_q_limit(donor_type, initial_mass, period_days)
+    raise ValueError('Unsupported mass_accretion_model')
+
+
+@conditional_njit
+def _rotation_q_limit(m, period):
+    """Period intervals in days, labelled by their upper mass ratio."""
+    p15 = 0.548 + 0.0945 * m - 0.001502 * m**2 + 1.0184e-5 * m**3 - 6.2267e-8 * m**4
+    if period <= p15:
+        return 1.5
+    p2 = 0.1958 + 0.3278 * m - 0.01159 * m**2 + 0.0001708 * m**3 - 9.55e-7 * m**4
+    if period <= p2:
+        return 2.
+    p25 = 6.0143 + 0.01866 * m - 0.0009386 * m**2 - 3.709e-5 * m**3 + 5.9106e-7 * m**4
+    if period <= p25:
+        return 2.5
+    p3 = 24.6 - 1.85 * m + 0.0784 * m**2 - 0.0015 * m**3 + 1.024e-5 * m**4
+    if period <= p3:
+        return 3.
+    if m <= 16.:
+        p35 = 1772.8 - 551.48 * m + 66.14 * m**2 - 3.527 * m**3 + 0.07 * m**4
+        p4 = 46511.2 - 10670 * m + 919.88 * m**2 - 35.25 * m**3 + 0.506 * m**4
     else:
-        raise ValueError(
-            "Unsupported mass_accretion_model. Available options: "
-            "'rotation dependent', 'half accretion', 'thermal equilibrium'."
-        )
+        p35 = 82.17 - 5.697 * m + 0.17297 * m**2 - 0.00238 * m**3 + 1.206e-5 * m**4
+        p4 = 153.03 - 8.967 * m + 0.2077 * m**2 - 0.00204 * m**3 + 6.677e-6 * m**4
+    if period <= p35:
+        return 3.5
+    if period <= p4:
+        return 4.
+    if m <= 24.:
+        p5 = 86434.6 - 15494.3 * m + 1041.4 * m**2 - 31.017 * m**3 + 0.345 * m**4
+    else:
+        p5 = 566.5 - 33.123 * m + 0.7589 * m**2 - 0.00776 * m**3 + 2.94e-5 * m**4
+    return 5. if period <= p5 else 6.
 
 
 @conditional_njit
-def MT_MS_stability_model_1(type_donor, mass1i, mass2i, tbi):
-    """Critical mass ratio for the rotation-dependent accretion model."""
-    qc = 3
-    q1 = mass1i / mass2i
-    if type_donor in {0, 1, 2} or (type_donor == 4 and mass1i >= 12.0):
-        porb15 = 0.548 + 0.0945 * mass1i - 0.001502 * mass1i ** 2 + 1.0184e-5 * mass1i ** 3 - 6.2267e-8 * mass1i ** 4
-        porb2 = 0.1958 + 0.3278 * mass1i - 0.01159 * mass1i ** 2 + 0.0001708 * mass1i ** 3 - 9.55e-7 * mass1i ** 4
-        porb25 = 6.0143 + 0.01866 * mass1i - 0.0009386 * mass1i ** 2 - 3.709e-5 * mass1i ** 3 + 5.9106e-7 * mass1i ** 4
-        porb3 = 24.6 - 1.85 * mass1i + 0.0784 * mass1i ** 2 - 0.0015 * mass1i ** 3 + 1.024e-5 * mass1i ** 4
-        if mass1i <= 16.0:
-            porb35 = 1772.8 - 551.48 * mass1i + 66.14 * mass1i ** 2 - 3.527 * mass1i ** 3 + 0.07 * mass1i ** 4
-        else:
-            porb35 = 82.17 - 5.697 * mass1i + 0.17297 * mass1i ** 2 - 0.00238 * mass1i ** 3 + 1.206e-5 * mass1i ** 4
-        if mass1i <= 16.0:
-            porb4 = 46511.2 - 10670 * mass1i + 919.88 * mass1i ** 2 - 35.25 * mass1i ** 3 + 0.506 * mass1i ** 4
-        else:
-            porb4 = 153.03 - 8.967 * mass1i + 0.2077 * mass1i ** 2 - 0.00204 * mass1i ** 3 + 6.677e-6 * mass1i ** 4
-        if mass1i <= 24.0:
-            porb5 = 86434.6 - 15494.3 * mass1i + 1041.4 * mass1i ** 2 - 31.017 * mass1i ** 3 + 0.345 * mass1i ** 4
-        else:
-            porb5 = 566.5 - 33.123 * mass1i + 0.7589 * mass1i ** 2 - 0.00776 * mass1i ** 3 + 2.94e-5 * mass1i ** 4
-        if mass1i <= 40.0:
-            porb6 = 219152.8 - 24416.3 * mass1i + 1018.7 * mass1i ** 2 - 18.834 * mass1i ** 3 + 0.1301 * mass1i ** 4
-        else:
-            porb6 = -10744.14 + 856.43 * mass1i - 24.834 * mass1i ** 2 + 0.3147 * mass1i ** 3 - 0.00148 * mass1i ** 4
-
-        if tbi <= porb15:
-            qc = 1e4 if q1 <= 1.5 else 0
-        elif tbi <= porb2:
-            qc = 1e4 if q1 <= 2 else 0
-        elif tbi <= porb25:
-            qc = 1e4 if q1 <= 2.5 else 0
-        elif tbi <= porb3:
-            qc = 1e4 if q1 <= 3 else 0
-        elif tbi <= porb35:
-            qc = 1e4 if q1 <= 3.5 else 0
-        elif tbi <= porb4:
-            qc = 1e4 if q1 <= 4 else 0
-        elif tbi <= porb5:
-            qc = 1e4 if q1 <= 5 else 0
-        elif tbi <= porb6:
-            qc = 1e4 if q1 <= 6 else 0
-        else:
-            qc = 1e4 if q1 <= 6 else 0
-    return qc
+def _stable_half_accretion(donor_type, m, period, q):
+    """The evolved-donor fit has disjoint stable mass intervals."""
+    if donor_type <= 1:
+        p2 = 0.674 + 0.2149 * m - 0.009817 * m**2 + 0.000194 * m**3 - 1.365e-6 * m**4
+        if period <= p2:
+            return False
+        if m <= 25.:
+            return q <= 2.
+        return q <= (2.2 if m <= 35. else 2.5)
+    if q <= 1.8:
+        return True
+    if q <= 2.2:
+        return m <= 10. or m >= 20.
+    if q <= 2.5:
+        return m <= 7. or m >= 45.
+    return q < 3. and m > 45.
 
 
 @conditional_njit
-def MT_MS_stability_model_2(type_donor, mass1i, mass2i, tbi):
-    """Critical mass ratio for the half-accretion model."""
-    qc = 0
-    q1 = mass1i / mass2i
-    if type_donor in {0, 1}:
-        porb2 = 0.674 + 0.2149 * mass1i - 0.009817 * mass1i ** 2 + 0.000194 * mass1i ** 3 - 1.365e-6 * mass1i ** 4
-        if tbi <= porb2:
-            qc = 0.0
-        elif mass1i <= 25:
-            qc = 1.0e4 if q1 <= 2.0 else 0.0
-        elif mass1i <= 35:
-            qc = 1.0e4 if q1 <= 2.2 else 0.0
+def _thermal_q_limit(donor_type, m, period):
+    """Thermal equilibrium model. No positive ratio is stable below the MS period cut."""
+    if donor_type <= 1:
+        if m <= 20.:
+            p2 = -0.2425 + 0.9489 * m - 0.1448 * m**2 + 0.009118 * m**3 - 0.0001953 * m**4
         else:
-            qc = 1.0e4 if q1 <= 2.5 else 0.0
-    elif type_donor in {2, 4}:
-        if q1 <= 1.8:
-            qc = 1.0e4
-        elif q1 >= 3.0:
-            qc = 0.0
-        elif 1.8 < q1 <= 2.2:
-            if mass1i <= 10.0 or mass1i >= 20.0:
-                qc = 1.0e4
-            else:
-                qc = 0.0
-        elif 2.2 < q1 <= 2.5:
-            if mass1i <= 7.0 or mass1i >= 45.0:
-                qc = 1.0e4
-            else:
-                qc = 0.0
-        elif 2.5 < q1 < 3.0:
-            if mass1i > 45.0:
-                qc = 1.0e4
-            else:
-                qc = 0.0
-    return qc
-
-
-@conditional_njit
-def MT_MS_stability_model_3(type_donor, mass1i, mass2i, tbi):
-    """Critical mass ratio for the thermal-equilibrium accretion model."""
-    qc = 0
-    q1 = mass1i / mass2i
-    if type_donor in {0, 1}:
-        if mass1i <= 20.0:
-            porb2 = -0.2425 + 0.9489 * mass1i - 0.1448 * mass1i ** 2 + 0.009118 * mass1i ** 3 - 0.0001953 * mass1i ** 4
-        else:
-            porb2 = -8.3961 + 1.1504 * mass1i - 0.04213 * mass1i ** 2 + 0.0006666 * mass1i ** 3 - 3.689e-6 * mass1i ** 4
-        if tbi <= porb2:
-            qc = 0.0
-        elif mass1i <= 25:
-            qc = 1.0e4 if q1 <= 1.6 else 0.0
-        elif mass1i <= 30:
-            qc = 1.0e4 if q1 <= 2.0 else 0.0
-        elif mass1i <= 40:
-            qc = 1.0e4 if q1 <= 2.5 else 0.0
-        else:
-            qc = 1.0e4 if q1 <= 3.0 else 0.0
-    elif type_donor in {2, 4}:
-        if mass1i > 20.0:
-            qc = 1.0e4 if q1 <= 1.2 else 0.0
-        elif mass1i > 15.0:
-            qc = 1.0e4 if q1 <= 1.4 else 0.0
-        elif mass1i > 10.0:
-            qc = 1.0e4 if q1 <= 1.5 else 0.0
-        elif mass1i > 8.0:
-            qc = 1.0e4 if q1 <= 1.6 else 0.0
-        elif mass1i > 7.0:
-            qc = 1.0e4 if q1 <= 1.8 else 0.0
-        elif mass1i > 5.0:
-            qc = 1.0e4 if q1 <= 2.0 else 0.0
-        else:
-            qc = 1.0e4 if q1 <= 2.2 else 0.0
-    return qc
+            p2 = -8.3961 + 1.1504 * m - 0.04213 * m**2 + 0.0006666 * m**3 - 3.689e-6 * m**4
+        if period <= p2:
+            return 0.
+        if m <= 25.:
+            return 1.6
+        if m <= 30.:
+            return 2.
+        return 2.5 if m <= 40. else 3.
+    if m > 20.:
+        return 1.2
+    if m > 15.:
+        return 1.4
+    if m > 10.:
+        return 1.5
+    if m > 8.:
+        return 1.6
+    if m > 7.:
+        return 1.8
+    return 2. if m > 5. else 2.2

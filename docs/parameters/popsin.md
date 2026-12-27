@@ -77,9 +77,9 @@ Default value
 
 ```python
 ['index', 'time', 'type', 'mass', 'M_core', 'R', 'L', 'event', 'weight', 'dt', 'Z',
- 'v_kick_x', 'v_kick_y', 'v_kick_z', 'R_core', 'M_conv_env', 'R_conv_env', 'spin', 'Teff',
- 'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind', 'jdot_tide', 'jdot_mt',
- 'jdot_mb']
+ 'v_kick_x', 'v_kick_y', 'v_kick_z', 'R_core', 'M_conv_env', 'R_conv_env', 'spin',
+ 'spin_ratio', 'Teff', 'mdot', 'mdot_wind', 'mdot_mt', 'jspin', 'jdot', 'jdot_wind',
+ 'jdot_tide', 'jdot_mt', 'jdot_mb']
 ```
 
 ```python

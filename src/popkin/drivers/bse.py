@@ -24,19 +24,15 @@ def bse(config: BSEConfig, report) -> None:
         extra={"console": True},
     )
 
-    star1 = SingleStar(type=config.type1, mass=config.m1, Z=config.metallicity, index=config.index, **limits)
-    star2 = SingleStar(type=config.type2, mass=config.m2, Z=config.metallicity, index=config.index, **limits)
-    logger.info("Single-star instances created")
-
-    if config.period is not None:
-        binary = BinaryStar(star1=star1, star2=star2, period=config.period, ecc=config.ecc, index=config.index, **limits)
-        logger.info(f"Initialized from orbital period: period={config.period:.2f} days", extra={"console": True})
-    else:
-        binary = BinaryStar(star1=star1, star2=star2, sep=config.sep, ecc=config.ecc, index=config.index, **limits)
-        logger.info(f"Initialized from semi-major axis: sep={config.sep:.2f} R_sun", extra={"console": True})
+    def create_track():
+        first = SingleStar(config.type1, config.metallicity, config.m1, config.index, **limits)
+        second = SingleStar(config.type2, config.metallicity, config.m2, config.index, **limits)
+        orbit = dict(period=config.period) if config.period is not None else dict(sep=config.sep)
+        return BinaryStar(first, second, ecc=config.ecc, index=config.index, **orbit, **limits)
 
     with report.measure("processing"):
-        evolve_one(binary, config, report)
+        binary = evolve_one(create_track, config, report)
+        star1, star2 = binary.star1, binary.star2
 
     with report.measure("output"):
         star1_data = process_single_star_data(star1)
